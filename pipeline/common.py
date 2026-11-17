@@ -1,0 +1,39 @@
+"""Shared run metadata and statistics."""
+import hashlib
+import json
+from pathlib import Path
+import statistics
+
+SEEDS = (1111, 2222, 3333)
+ROOT = Path(__file__).resolve().parent.parent
+PATCH = ROOT / 'patches/stanza-1.14.0.patch'
+
+
+def sha256(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + '.tmp')
+    temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    temporary.replace(path)
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def check_config(path, configuration):
+    if path.is_file():
+        if read_json(path) != configuration:
+            raise ValueError(f'Settings changed for {path.parent}. Choose another output directory.')
+    else:
+        write_json(path, configuration)
+
+
+def describe(values):
+    return {'mean': statistics.mean(values),
+            'sample_sd': statistics.stdev(values) if len(values) > 1 else None,
+            'n': len(values)}

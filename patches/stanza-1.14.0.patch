@@ -1,0 +1,2181 @@
+diff --git a/stanza/models/constituency/base_model.py b/stanza/models/constituency/base_model.py
+--- a/stanza/models/constituency/base_model.py
++++ b/stanza/models/constituency/base_model.py
+@@ -25,9 +25,13 @@
+ 
+ from stanza.models.common import utils
+ from stanza.models.constituency import transition_sequence
+-from stanza.models.constituency.parse_transitions import TransitionScheme, CloseConstituent
++from stanza.models.constituency.parse_transitions import TransitionScheme, CloseConstituent, Reduce
+ from stanza.models.constituency.parse_tree import Tree
+ from stanza.models.constituency.state import State
++from stanza.models.constituency.canonical_top_down import CanonicalReduce
++from stanza.models.constituency.canonical_bottom_up import CanonicalBUReduce
++from stanza.models.constituency.canonical_in_order import CanonicalIOReduce
++from stanza.models.constituency.generalised_transitions import GeneralisedReduce, GeneralisedUReduce, PushSequence
+ from stanza.models.constituency.tree_stack import TreeStack
+ from stanza.server.parser_eval import ParseResult, ScoredTree
+ 
+@@ -56,7 +60,9 @@
+         self.transition_scheme = transition_scheme
+         self.is_top_down = (self.transition_scheme is TransitionScheme.TOP_DOWN or
+                             self.transition_scheme is TransitionScheme.TOP_DOWN_UNARY or
+-                            self.transition_scheme is TransitionScheme.TOP_DOWN_COMPOUND)
++                            self.transition_scheme is TransitionScheme.TOP_DOWN_COMPOUND or
++                            self.transition_scheme is TransitionScheme.CANONICAL_TOP_DOWN or
++                            self.transition_scheme is TransitionScheme.GENERALISED_TOP_DOWN)
+ 
+     @abstractmethod
+     def initial_word_queues(self, tagged_word_lists):
+@@ -271,6 +277,7 @@
+         # used to track which indices we are currently parsing
+         # since the parses get finished at different times, this will let us unsort after
+         batch_indices = list(range(len(state_batch)))
++        next_index = len(state_batch)
+         horizon_iterator = iter([])
+ 
+         if keep_constituents:
+@@ -284,7 +291,7 @@
+ 
+             if keep_constituents:
+                 for t_idx, transition in enumerate(transitions):
+-                    if isinstance(transition, CloseConstituent):
++                    if isinstance(transition, (CloseConstituent, Reduce, CanonicalReduce, CanonicalBUReduce, CanonicalIOReduce, GeneralisedReduce, GeneralisedUReduce)):
+                         # constituents is a TreeStack with information on how to build the next state of the LSTM or attn
+                         # constituents.value is the TreeStack node
+                         # constituents.value.value is the Constituent itself (with the tree and the embedding)
+@@ -293,11 +300,10 @@
+             remove = set()
+             for idx, state in enumerate(state_batch):
+                 if state.broken:
+-                    # TODO: make a fake tree with the appropriate words at least?
+-                    # something like the X-tree CoreNLP does
+-                    #gold_tree = state.gold_tree
+-                    #treebank.append(ParseResult(gold_tree, [], state if keep_state else None, constituents[batch_indices[idx]] if keep_constituents else None))
+-                    #treebank_indices.append(batch_indices[idx])
++                    if getattr(self, '_dependency_policy', None) is not None and state.gold_tree is not None:
++                        treebank.append(ParseResult(state.gold_tree, [], state if keep_state else None,
++                                                    constituents[batch_indices[idx]] if keep_constituents else None))
++                        treebank_indices.append(batch_indices[idx])
+                     remove.add(idx)
+                 elif state.finished(self):
+                     predicted_tree = state.get_tree(self)
+@@ -322,7 +328,8 @@
+                     horizon_state = next(horizon_iterator, None)
+ 
+                 state_batch.append(horizon_state)
+-                batch_indices.append(len(treebank) + len(state_batch))
++                batch_indices.append(next_index)
++                next_index += 1
+ 
+         treebank = utils.unsort(treebank, treebank_indices)
+         return treebank
+@@ -401,7 +408,16 @@
+                     state_batch[idx] = state._replace(broken=True)
+                     continue
+ 
+-            if state.num_transitions >= len(state.word_queue) * 20:
++            transition_limit = len(state.word_queue) * 20
++            if self.transition_scheme is TransitionScheme.BOTTOM_UP:
++                # BU uses individual unary reductions, so a valid deep tree
++                # can exceed the legacy sentence-length-only safety limit.
++                transition_limit = max(transition_limit,
++                                       (2 * state.sentence_length + 1) * (self.unary_limit + 3))
++            if self.transition_scheme in (TransitionScheme.CANONICAL_TOP_DOWN, TransitionScheme.CANONICAL_BOTTOM_UP, TransitionScheme.CANONICAL_IN_ORDER, TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER):
++                transition_limit = max(transition_limit,
++                    (4 * state.sentence_length + 2) * (self.unary_limit + 3) + state.sentence_length + 2)
++            if state.num_transitions >= transition_limit:
+                 # too many transitions
+                 # x20 is somewhat empirically chosen based on certain
+                 # treebanks having deep unary structures, especially early
+@@ -436,12 +452,23 @@
+         transitions = [trans for state, trans in zip(state_batch, transitions) if not state.broken]
+         if len(transitions) > 0:
+             new_transitions = self.push_transitions([state.transitions for state in state_batch if not state.broken], transitions)
+-            new_constituents = self.push_constituents(constituents, new_constituents)
++            sequences = [node.nodes if isinstance(node, PushSequence) else ([] if node is None else [node])
++                         for node in new_constituents]
++            updated_stacks = list(constituents)
++            for depth in range(max((len(sequence) for sequence in sequences), default=0)):
++                push_indices = [idx for idx, sequence in enumerate(sequences) if len(sequence) > depth]
++                pushed = self.push_constituents([updated_stacks[idx] for idx in push_indices],
++                                                [sequences[idx][depth] for idx in push_indices])
++                for idx, stack in zip(push_indices, pushed):
++                    updated_stacks[idx] = stack
++            new_constituents = updated_stacks
+         else:
+             new_transitions = []
+             new_constituents = []
+ 
+-        for state, transition, word_position, transition_stack, constituents, state_idx in zip(state_batch, transitions, word_positions, new_transitions, new_constituents, valid_state_indices):
++        for state, transition, word_position, transition_stack, constituents, state_idx in zip(
++                [state_batch[idx] for idx in valid_state_indices], transitions, word_positions,
++                new_transitions, new_constituents, valid_state_indices):
+             state_batch[state_idx] = state._replace(num_opens=state.num_opens + transition.delta_opens(),
+                                                     word_position=word_position,
+                                                     transitions=transition_stack,
+@@ -484,7 +511,10 @@
+         return word_node
+ 
+     def transform_word_to_constituent(self, state):
+-        return state.get_word(state.word_position)
++        word = state.get_word(state.word_position)
++        if self.transition_scheme in (TransitionScheme.CANONICAL_TOP_DOWN, TransitionScheme.CANONICAL_BOTTOM_UP, TransitionScheme.CANONICAL_IN_ORDER, TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER):
++            return word.children[0]
++        return word
+ 
+     def dummy_constituents(self, dummy_list):
+         return dummy_list
+diff --git a/stanza/models/constituency/canonical_bottom_up.py b/stanza/models/constituency/canonical_bottom_up.py
+new file mode 100644
+--- /dev/null
++++ b/stanza/models/constituency/canonical_bottom_up.py
+@@ -0,0 +1,132 @@
++"""Explicit-arity non-binary BU from the user's canonical_BU.ipynb.
++
++SHIFT pushes a bare word; REDUCE(label, arity) builds every node, including
++POS and ROOT; FINISH is explicit. Neural word features and composition are
++shared with canonical TD. The legacy supplied-POS BOTTOM_UP scheme remains.
++"""
++from stanza.models.constituency.parse_transitions import (
++    Transition, TransitionScheme, CloseConstituent, too_many_unary_nodes,
++)
++
++
++def enabled(model):
++    return model.transition_scheme is TransitionScheme.CANONICAL_BOTTOM_UP
++
++
++def root_complete(state, model):
++    if not state.empty_word_queue() or not state.has_one_constituent():
++        return False
++    tree = model.get_top_constituent(state.constituents)
++    return not tree.is_leaf() and tree.label in model.root_labels
++
++
++class CanonicalBUShift(Transition):
++    def is_legal(self, state, model):
++        if not enabled(model) or state.finished(model) or state.empty_word_queue():
++            return False
++        # Require a leaf-parent before shifting another word. Both canonical
++        # systems produce complete POS nodes instead of bare children mixed
++        # with phrase children. All notebook gold derivations satisfy this.
++        return (state.empty_constituents
++                or not model.get_top_constituent(state.constituents).is_leaf())
++
++    def update_state(self, state, model):
++        return (state.word_position + 1, state.constituents,
++                model.transform_word_to_constituent(state), None)
++
++    def short_name(self):
++        return 'SHIFT'
++
++    def __repr__(self):
++        return 'CanonicalBUShift'
++
++    def __eq__(self, other):
++        return isinstance(other, CanonicalBUShift)
++
++    def __hash__(self):
++        return hash('CanonicalBUShift')
++
++
++class CanonicalBUReduce(Transition):
++    def __init__(self, label, arity):
++        if not isinstance(label, str) or not label:
++            raise ValueError('CanonicalBUReduce requires a nonempty label')
++        if isinstance(arity, bool) or not isinstance(arity, int) or arity < 1:
++            raise ValueError('CanonicalBUReduce requires a positive integer arity')
++        self.label = (label,)
++        self.arity = arity
++
++    def is_legal(self, state, model):
++        if (not enabled(model) or state.finished(model) or root_complete(state, model)
++                or state.num_constituents() < self.arity):
++            return False
++        stack = state.constituents
++        children = []
++        for _ in range(self.arity):
++            children.append(model.get_top_constituent(stack))
++            stack = stack.pop()
++        if any(child.is_leaf() for child in children):
++            # A bare word must become a single-child leaf-parent. The action
++            # predicts its label, including POS, just as in the notebook.
++            return self.arity == 1 and self.label[0] not in model.root_labels
++        if self.label[0] in model.root_labels:
++            return state.empty_word_queue() and state.num_constituents() == self.arity
++        if self.arity == 1:
++            return not too_many_unary_nodes(children[0], model.unary_limit)
++        return True
++
++    def update_state(self, state, model):
++        children = []
++        stack = state.constituents
++        for _ in range(self.arity):
++            children.append(stack.value)
++            stack = stack.pop()
++        children.reverse()
++        return state.word_position, stack, (self.label, children), CloseConstituent
++
++    def short_name(self):
++        return 'REDUCE'
++
++    def short_label(self):
++        return 'REDUCE(%s,%d)' % (self.label[0], self.arity)
++
++    def __repr__(self):
++        return 'CanonicalBUReduce(%r, %d)' % (self.label[0], self.arity)
++
++    def __eq__(self, other):
++        return (isinstance(other, CanonicalBUReduce)
++                and self.label == other.label and self.arity == other.arity)
++
++    def __hash__(self):
++        return hash(('CanonicalBUReduce', self.label, self.arity))
++
++
++class CanonicalBUFinish(Transition):
++    def is_legal(self, state, model):
++        return enabled(model) and not state.finished(model) and root_complete(state, model)
++
++    def update_state(self, state, model):
++        return state.word_position, state.constituents, None, None
++
++    def short_name(self):
++        return 'FINISH'
++
++    def __repr__(self):
++        return 'CanonicalBUFinish'
++
++    def __eq__(self, other):
++        return isinstance(other, CanonicalBUFinish)
++
++    def __hash__(self):
++        return hash('CanonicalBUFinish')
++
++
++def yield_canonical_bottom_up_sequence(tree):
++    if tree.is_leaf():
++        yield CanonicalBUShift()
++        return
++    if not tree.children:
++        raise ValueError('Canonical BU requires nonempty constituents')
++    for child in tree.children:
++        yield from yield_canonical_bottom_up_sequence(child)
++    yield CanonicalBUReduce(tree.label, len(tree.children))
+diff --git a/stanza/models/constituency/canonical_in_order.py b/stanza/models/constituency/canonical_in_order.py
+new file mode 100644
+--- /dev/null
++++ b/stanza/models/constituency/canonical_in_order.py
+@@ -0,0 +1,197 @@
++"""Canonical non-binary IO from the user's canonical_IO.ipynb.
++
++SHIFT pushes a bare word. NT(label) follows the completed left corner,
++including a bare terminal for POS. REDUCE combines that left corner and the
++completed suffix above the marker, without a label or arity in the action.
++FINISH is explicit. This system is for future reference, outside the BU/TD
++scope of the dynamic-oracle paper. Native Stanza IO actions/oracles are unused.
++"""
++from stanza.models.constituency.parse_transitions import (
++    Transition, TransitionScheme, Dummy, CloseConstituent, too_many_unary_nodes,
++)
++
++
++def enabled(model):
++    return model.transition_scheme is TransitionScheme.CANONICAL_IN_ORDER
++
++
++def root_complete(state, model):
++    if state.num_opens or not state.empty_word_queue() or not state.has_one_constituent():
++        return False
++    tree = model.get_top_constituent(state.constituents)
++    return not isinstance(tree, Dummy) and not tree.is_leaf() and tree.label in model.root_labels
++
++
++def has_bare_terminal(state, model):
++    stack = state.constituents
++    while stack.parent is not None:
++        tree = model.get_top_constituent(stack)
++        if not isinstance(tree, Dummy) and tree.is_leaf():
++            return True
++        stack = stack.pop()
++    return False
++
++
++class CanonicalIOShift(Transition):
++    def is_legal(self, state, model):
++        if (not enabled(model) or state.finished(model) or state.empty_word_queue()
++                or root_complete(state, model) or has_bare_terminal(state, model)):
++            return False
++        # With no open parent, a second completed sibling cannot be attached
++        # to the first: introduce its parent before shifting that sibling.
++        return state.empty_constituents or state.num_opens > 0
++
++    def update_state(self, state, model):
++        return (state.word_position + 1, state.constituents,
++                model.transform_word_to_constituent(state), None)
++
++    def short_name(self):
++        return 'SHIFT'
++
++    def __repr__(self):
++        return 'CanonicalIOShift'
++
++    def __eq__(self, other):
++        return isinstance(other, CanonicalIOShift)
++
++    def __hash__(self):
++        return hash('CanonicalIOShift')
++
++
++class CanonicalIONT(Transition):
++    def __init__(self, label):
++        if not isinstance(label, str) or not label:
++            raise ValueError('CanonicalIONT requires a nonempty label')
++        self.label = (label,)
++
++    def delta_opens(self):
++        return 1
++
++    def is_legal(self, state, model):
++        if not enabled(model) or state.finished(model) or state.empty_constituents or root_complete(state, model):
++            return False
++        left = model.get_top_constituent(state.constituents)
++        if isinstance(left, Dummy):
++            return False  # NT requires a left-corner tree, not another marker
++        if self.label[0] in model.root_labels:
++            # The outer root may begin after its first completed child, even
++            # before all input has been read (non-unary roots are supported).
++            return state.num_opens == 0 and state.has_one_constituent() and not left.is_leaf()
++        if state.num_opens >= (state.sentence_length + 1) * (model.unary_limit + 2):
++            return False
++        # Do not open an impossible unary once there are no future siblings.
++        if state.empty_word_queue() and not left.is_leaf() and too_many_unary_nodes(left, model.unary_limit):
++            return False
++        return True
++
++    def update_state(self, state, model):
++        return state.word_position, state.constituents, Dummy(self.label), CanonicalIONT
++
++    @staticmethod
++    def build_constituents(model, data):
++        return model.dummy_constituents(data)
++
++    def short_name(self):
++        return 'NT'
++
++    def __repr__(self):
++        return 'CanonicalIONT(%r)' % self.label[0]
++
++    def __eq__(self, other):
++        return isinstance(other, CanonicalIONT) and self.label == other.label
++
++    def __hash__(self):
++        return hash(('CanonicalIONT', self.label))
++
++
++class CanonicalIOReduce(Transition):
++    def delta_opens(self):
++        return -1
++
++    def is_legal(self, state, model):
++        if not enabled(model) or state.finished(model) or state.num_opens <= 0:
++            return False
++        stack = state.constituents
++        right = []
++        while stack.parent is not None:
++            tree = model.get_top_constituent(stack)
++            if isinstance(tree, Dummy):
++                marker = tree
++                break
++            right.append(tree)
++            stack = stack.pop()
++        else:
++            return False
++        stack = stack.pop()
++        if stack.parent is None:
++            return False
++        left = model.get_top_constituent(stack)
++        if isinstance(left, Dummy):
++            return False
++        if left.is_leaf():
++            return not right and marker.label[0] not in model.root_labels
++        if any(child.is_leaf() or isinstance(child, Dummy) for child in right):
++            return False
++        if marker.label[0] in model.root_labels:
++            return state.empty_word_queue() and state.num_opens == 1 and stack.length == 2
++        if not right and too_many_unary_nodes(left, model.unary_limit):
++            return False
++        return True
++
++    def update_state(self, state, model):
++        children = []
++        stack = state.constituents
++        while not isinstance(model.get_top_constituent(stack), Dummy):
++            children.append(stack.value)
++            stack = stack.pop()
++        label = model.get_top_constituent(stack).label
++        stack = stack.pop()  # marker
++        children.append(stack.value)  # left corner belongs to this parent
++        stack = stack.pop()
++        children.reverse()
++        return state.word_position, stack, (label, children), CloseConstituent
++
++    def short_name(self):
++        return 'REDUCE'
++
++    def __repr__(self):
++        return 'CanonicalIOReduce'
++
++    def __eq__(self, other):
++        return isinstance(other, CanonicalIOReduce)
++
++    def __hash__(self):
++        return hash('CanonicalIOReduce')
++
++
++class CanonicalIOFinish(Transition):
++    def is_legal(self, state, model):
++        return enabled(model) and not state.finished(model) and root_complete(state, model)
++
++    def update_state(self, state, model):
++        return state.word_position, state.constituents, None, None
++
++    def short_name(self):
++        return 'FINISH'
++
++    def __repr__(self):
++        return 'CanonicalIOFinish'
++
++    def __eq__(self, other):
++        return isinstance(other, CanonicalIOFinish)
++
++    def __hash__(self):
++        return hash('CanonicalIOFinish')
++
++
++def yield_canonical_in_order_sequence(tree):
++    if tree.is_leaf() or not tree.children:
++        raise ValueError('Canonical IO requires a nonempty parent for each word')
++    if tree.is_preterminal():
++        yield CanonicalIOShift()
++    else:
++        yield from yield_canonical_in_order_sequence(tree.children[0])
++    yield CanonicalIONT(tree.label)
++    for child in tree.children[1:]:
++        yield from yield_canonical_in_order_sequence(child)
++    yield CanonicalIOReduce()
+diff --git a/stanza/models/constituency/canonical_top_down.py b/stanza/models/constituency/canonical_top_down.py
+new file mode 100644
+--- /dev/null
++++ b/stanza/models/constituency/canonical_top_down.py
+@@ -0,0 +1,186 @@
++"""Canonical non-binary TD from the user's canonical_TD.ipynb.
++
++NT predicts every nonterminal, including POS and ROOT. SHIFT pushes a bare
++word. REDUCE supplies neither label nor arity. FINISH is an explicit action.
++Stanza's Dummy objects represent the notebook's unmatched LabelMarkers;
++neural embeddings/composition are shared, but native TD actions are not used.
++"""
++from stanza.models.constituency.parse_transitions import (
++    Transition, TransitionScheme, Dummy, CloseConstituent,
++)
++
++
++def enabled(model):
++    return model.transition_scheme is TransitionScheme.CANONICAL_TOP_DOWN
++
++
++class CanonicalNT(Transition):
++    def __init__(self, label):
++        if not isinstance(label, str) or not label:
++            raise ValueError('CanonicalNT requires a nonempty label')
++        self.label = (label,)
++
++    def delta_opens(self):
++        return 1
++
++    def is_legal(self, state, model):
++        if not enabled(model) or state.finished(model) or state.empty_word_queue():
++            return False
++        if not state.empty_constituents:
++            top = model.get_top_constituent(state.constituents)
++            if not isinstance(top, Dummy) and top.is_leaf():
++                return False  # a bare terminal must be reduced immediately
++        if self.label[0] in model.root_labels:
++            return state.empty_transitions() and state.empty_constituents
++        if state.num_opens == 0:
++            return False
++        # Generous sentence/unary-dependent inference guard. Never collapse
++        # a unary chain or impose native TD's two-open closing restriction.
++        return state.num_opens < (state.sentence_length + 1) * (model.unary_limit + 2)
++
++    def update_state(self, state, model):
++        return state.word_position, state.constituents, Dummy(self.label), CanonicalNT
++
++    @staticmethod
++    def build_constituents(model, data):
++        return model.dummy_constituents(data)
++
++    def short_name(self):
++        return 'NT'
++
++    def __repr__(self):
++        return 'CanonicalNT(%r)' % self.label[0]
++
++    def __eq__(self, other):
++        return isinstance(other, CanonicalNT) and self.label == other.label
++
++    def __hash__(self):
++        return hash(('CanonicalNT', self.label))
++
++
++class CanonicalShift(Transition):
++    def is_legal(self, state, model):
++        if state.num_opens == 1:
++            # ROOT is the outer wrapper in the experiment data. A bare word
++            # directly under ROOT would omit its POS node and could strand
++            # unread input; open its leaf-parent first.
++            return False
++        return (enabled(model) and not state.finished(model)
++                and not state.empty_word_queue() and not state.empty_constituents
++                and isinstance(model.get_top_constituent(state.constituents), Dummy))
++
++    def update_state(self, state, model):
++        return (state.word_position + 1, state.constituents,
++                model.transform_word_to_constituent(state), None)
++
++    def short_name(self):
++        return 'SHIFT'
++
++    def __repr__(self):
++        return 'CanonicalShift'
++
++    def __eq__(self, other):
++        return isinstance(other, CanonicalShift)
++
++    def __hash__(self):
++        return hash('CanonicalShift')
++
++
++class CanonicalReduce(Transition):
++    def delta_opens(self):
++        return -1
++
++    def is_legal(self, state, model):
++        if not enabled(model) or state.finished(model) or state.num_opens <= 0:
++            return False
++        stack = state.constituents
++        children = []
++        while stack.parent is not None:
++            item = model.get_top_constituent(stack)
++            if isinstance(item, Dummy):
++                break
++            children.append(item)
++            stack = stack.pop()
++        else:
++            return False
++        if not children:
++            return False
++        if any(child.is_leaf() for child in children):
++            if len(children) != 1 or not children[0].is_leaf():
++                return False
++        # Closing ROOT early would strand the remaining input.
++        if state.num_opens == 1 and not state.empty_word_queue():
++            return False
++        return True
++
++    def update_state(self, state, model):
++        children = []
++        stack = state.constituents
++        while not isinstance(model.get_top_constituent(stack), Dummy):
++            children.append(stack.value)
++            stack = stack.pop()
++        label = model.get_top_constituent(stack).label
++        children.reverse()
++        return state.word_position, stack.pop(), (label, children), CloseConstituent
++
++    def short_name(self):
++        return 'REDUCE'
++
++    def __repr__(self):
++        return 'CanonicalReduce'
++
++    def __eq__(self, other):
++        return isinstance(other, CanonicalReduce)
++
++    def __hash__(self):
++        return hash('CanonicalReduce')
++
++
++class CanonicalFinish(Transition):
++    def is_legal(self, state, model):
++        if not enabled(model) or state.finished(model):
++            return False
++        if not state.empty_word_queue() or not state.has_one_constituent() or state.num_opens:
++            return False
++        tree = model.get_top_constituent(state.constituents)
++        return not isinstance(tree, Dummy) and not tree.is_leaf() and tree.label in model.root_labels
++
++    def update_state(self, state, model):
++        # Explicit no-op on the tree stack; only transition history changes.
++        return state.word_position, state.constituents, None, None
++
++    def short_name(self):
++        return 'FINISH'
++
++    def __repr__(self):
++        return 'CanonicalFinish'
++
++    def __eq__(self, other):
++        return isinstance(other, CanonicalFinish)
++
++    def __hash__(self):
++        return hash('CanonicalFinish')
++
++
++def yield_canonical_top_down_sequence(tree):
++    if tree.is_leaf() or not tree.children:
++        raise ValueError('Canonical TD requires a nonempty parent for each word')
++    yield CanonicalNT(tree.label)
++    if tree.is_preterminal():
++        yield CanonicalShift()
++    else:
++        for child in tree.children:
++            yield from yield_canonical_top_down_sequence(child)
++    yield CanonicalReduce()
++
++
++def canonical_labels(trees):
++    labels = set()
++    def visit(tree):
++        if not tree.is_leaf():
++            labels.add(tree.label)
++            for child in tree.children:
++                visit(child)
++    for tree in trees:
++        visit(tree)
++    return sorted(labels)
+diff --git a/stanza/models/constituency/dependency_common.py b/stanza/models/constituency/dependency_common.py
+new file mode 100644
+--- /dev/null
++++ b/stanza/models/constituency/dependency_common.py
+@@ -0,0 +1,151 @@
++from stanza.models.constituency.parse_tree import Tree
++from stanza.models.constituency.tree_reader import read_trees
++
++ROOT_LABEL = "root"
++TAGGED_SENTENCE = [
++    ("Ms.", "NNP"), ("Haag", "NNP"), ("plays", "VBZ"),
++    ("Elianti", "NNP"), (".", "."),
++]
++RELATION_LABELS = frozenset({"root", "compound", "nsubj", "dobj", "punct", "dep", "obj", "det"})
++GOLD_PTB = "(root (nsubj (compound (NNP Ms.)) (NNP Haag)) (VBZ plays) (dobj (NNP Elianti)) (punct (. .)))"
++EXPECTED_ARCS = [
++    (2, 1, "compound"), (3, 2, "nsubj"), (0, 3, "root"),
++    (3, 4, "dobj"), (3, 5, "punct"),
++]
++
++
++def parse_ptb(text):
++    """Read one tagged surface order tree with the actual Stanza reader."""
++    trees = read_trees(text.strip(), use_tqdm=False)
++    if len(trees) != 1:
++        raise ValueError(f"Expected exactly one tree, found {len(trees)}")
++    return trees[0]
++
++
++def to_ptb(tree):
++    """Stanza's compact bracket representation, retaining supplied POS tags."""
++    return format(tree, "O")
++
++
++def is_token_unit(node, relation_labels=RELATION_LABELS):
++    """A shifted POS preterminal is atomic; a relation projection never is.
++
++    For example, (NNP Ms.) is a token unit, while
++    (compound (NNP Ms.)) is a unary dependency projection.
++    Relation labels and supplied POS tags must be disjoint.
++    """
++    return (
++        isinstance(node, Tree)
++        and node.is_preterminal()
++        and node.label not in relation_labels
++    )
++
++
++def validate_surface_order_tree(tree, tagged_sentence=None, relation_labels=RELATION_LABELS):
++    """Validate direct anchors, root convention, and the fixed tagged yield."""
++    relation_labels = frozenset(relation_labels)
++    violations = []
++    tokens = []
++    projection_count = 0
++
++    if ROOT_LABEL not in relation_labels:
++        violations.append("The relation inventory must contain root")
++    expected = None if tagged_sentence is None else [tuple(pair) for pair in tagged_sentence]
++    if expected is not None:
++        if not expected:
++            violations.append("The sentence must be nonempty")
++        overlap = {tag for _, tag in expected} & relation_labels
++        if overlap:
++            violations.append(f"POS tags overlap with dependency relations: {sorted(overlap)}")
++
++    def visit(node, is_root=False, path="root"):
++        nonlocal projection_count
++        if not isinstance(node, Tree):
++            violations.append(f"{path}: expected a Stanza Tree")
++            return
++        if is_token_unit(node, relation_labels):
++            tokens.append((node.children[0].label, node.label))
++            if is_root:
++                violations.append("The outermost node must be a root projection, not a POS terminal")
++            return
++        if node.is_leaf() and node.label not in relation_labels:
++            violations.append(f"{path}: bare terminal {node.label!r}; a POS terminal unit is required")
++            return
++
++        projection_count += 1
++        if node.label not in relation_labels:
++            violations.append(f"{path}: unknown projection relation {node.label!r}")
++        if is_root and node.label != ROOT_LABEL:
++            violations.append(f"The outermost projection must have relation {ROOT_LABEL!r}")
++        if not is_root and node.label == ROOT_LABEL:
++            violations.append(f"{path}: root relation is forbidden on a dependent projection")
++        anchors = sum(is_token_unit(child, relation_labels) for child in node.children)
++        if anchors == 0:
++            violations.append(f"{path}: no-head projection {node.label!r} has no direct anchor")
++        elif anchors > 1:
++            violations.append(f"{path}: multiple-head projection {node.label!r} has {anchors} direct anchors")
++        for j, child in enumerate(node.children, 1):
++            visit(child, path=f"{path}/{node.label}[{j}]")
++
++    visit(tree, is_root=True)
++    if not tokens:
++        violations.append("A surface order tree must contain at least one tagged terminal")
++    if expected is not None and tokens != expected:
++        violations.append(f"Tagged terminal sequence differs: expected {expected!r}, found {tokens!r}")
++    if projection_count != len(tokens):
++        violations.append(f"Expected one projection per token: {projection_count} projections, {len(tokens)} tokens")
++    return {
++        "valid": not violations,
++        "violations": violations,
++        "tokens": tokens,
++        "projection_count": projection_count,
++    }
++
++
++def require_valid_surface_order_tree(tree, tagged_sentence=None, relation_labels=RELATION_LABELS):
++    report = validate_surface_order_tree(tree, tagged_sentence, relation_labels)
++    if not report["valid"]:
++        raise ValueError("Invalid surface order tree:\n" + "\n".join(report["violations"]))
++    return report
++
++
++def recover_dependencies(tree, tagged_sentence=None, relation_labels=RELATION_LABELS):
++    """Recover (head, dependent, relation) triples using surface positions.
++
++    Repeated word forms remain distinct because traversal assigns token indices.
++    POS preterminals are input annotations, not dependency projection nodes.
++    """
++    report = require_valid_surface_order_tree(tree, tagged_sentence, relation_labels)
++    position = 0
++    arcs = []
++
++    def visit(projection):
++        nonlocal position
++        anchor = None
++        dependent_heads = []
++        for child in projection.children:
++            if is_token_unit(child, relation_labels):
++                position += 1
++                anchor = position
++            else:
++                dependent_heads.append((visit(child), child.label))
++        if anchor is None:
++            raise ValueError("No direct anchor after validation")
++        arcs.extend((anchor, dependent, relation) for dependent, relation in dependent_heads)
++        return anchor
++
++    root_index = visit(tree)
++    arcs.append((0, root_index, ROOT_LABEL))
++    if position != len(report["tokens"]):
++        raise AssertionError("Recovery did not visit every terminal exactly once")
++    return sorted(arcs, key=lambda arc: arc[1])
++
++
++def dependency_rows(arcs, tagged_sentence):
++    """Display recovered dependencies in token order without external packages."""
++    by_dependent = {dependent: (head, relation) for head, dependent, relation in arcs}
++    return [
++        {"id": index, "word": word, "pos": pos,
++         "head": by_dependent[index][0], "relation": by_dependent[index][1]}
++        for index, (word, pos) in enumerate(tagged_sentence, 1)
++    ]
+diff --git a/stanza/models/constituency/dependency_constrained_parser.py b/stanza/models/constituency/dependency_constrained_parser.py
+new file mode 100644
+--- /dev/null
++++ b/stanza/models/constituency/dependency_constrained_parser.py
+@@ -0,0 +1,80 @@
++"""Opt-in neural Stanza entrypoint for dependency-constrained canonical TD/BU."""
++import json
++from pathlib import Path
++
++
++def build_argparse():
++    from stanza.models import constituency_parser as native
++    builder = getattr(native, '_dependency_original_build_argparse', native.build_argparse)
++    parser = builder()
++    parser.add_argument('--dependency_constraint_spec', required=True,
++                        help='Train-derived JSON relation/POS role specification')
++    return parser
++
++
++def install():
++    from stanza.models import constituency_parser as native
++    from stanza.models.constituency import parser_training
++    from stanza.models.constituency.lstm_model import LSTMModel
++    from stanza.models.constituency.base_model import SimpleModel
++    from stanza.models.constituency.dependency_constraints import (
++        DependencyPolicy, install_action_hooks, policy_from_trees,
++    )
++    if hasattr(native, '_dependency_original_build_argparse'):
++        return
++    install_action_hooks()
++    native._dependency_original_build_argparse = native.build_argparse
++    native.build_argparse = build_argparse
++    original_parse = native.parse_args
++    requested = {}
++
++    def parse_args(*args, **kwargs):
++        values = original_parse(*args, **kwargs)
++        spec = json.loads(Path(values['dependency_constraint_spec']).read_text(encoding='utf-8'))
++        if spec.get('schema') != 1:
++            raise ValueError('Unknown dependency constraint schema')
++        values['dependency_constraint_config'] = spec
++        requested['spec'] = spec
++        return values
++
++    native.parse_args = parse_args
++    original_init = LSTMModel.__init__
++
++    def initialize(model, *args, **kwargs):
++        original_init(model, *args, **kwargs)
++        spec = model.args.get('dependency_constraint_config')
++        if spec is None:
++            raise ValueError('This entrypoint requires a constrained checkpoint/configuration')
++        if requested and requested['spec'] != spec:
++            raise ValueError('Requested relation specification differs from the saved checkpoint')
++        model._dependency_policy = DependencyPolicy(spec['relation_labels'], model.tags)
++
++    LSTMModel.__init__ = initialize
++
++    def verify(trees, sequences, scheme, unary_limit, reverse, name, root_labels):
++        if not trees:
++            return
++        policy = policy_from_trees(trees)
++        model = SimpleModel(scheme, unary_limit, reverse, root_labels)
++        model._dependency_policy = policy
++        for number, (tree, sequence) in enumerate(zip(trees, sequences), 1):
++            state = model.initial_state_from_gold_trees([tree])[0]
++            for action in sequence:
++                reason = policy.reason(action, state, model)
++                if reason:
++                    raise ValueError(f'{name} tree {number}: illegal static-oracle {action}: {reason}')
++                state = model.bulk_apply([state], [action], fail=True)[0]
++            if not state.finished(model) or state.get_tree(model) != tree:
++                raise ValueError(f'{name} tree {number}: static oracle did not reconstruct the target')
++
++    parser_training.verify_transitions = verify
++
++
++def main(argv=None):
++    install()
++    from stanza.models import constituency_parser as native
++    return native.main(args=argv)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/stanza/models/constituency/dependency_constraints.py b/stanza/models/constituency/dependency_constraints.py
+new file mode 100644
+--- /dev/null
++++ b/stanza/models/constituency/dependency_constraints.py
+@@ -0,0 +1,182 @@
++"""The supplied dependency anchor constraints on canonical TD/BU actions.
++
++POS construction, the outer ROOT wrapper, and FINISH remain the same as in
++the matched unconstrained experiments. A completed POS node is the atomic
++anchor of the original dependency-only notebooks.
++"""
++from dataclasses import dataclass
++
++from stanza.models.constituency.parse_transitions import Dummy, TransitionScheme
++
++
++@dataclass(frozen=True)
++class Frame:
++    label: str
++    children: tuple
++    anchors: int
++
++
++class DependencyPolicy:
++    def __init__(self, relations, tags, wrapper='ROOT'):
++        self.relations = frozenset(relations)
++        self.tags = frozenset(tags)
++        self.wrapper = wrapper
++        if 'root' not in self.relations or not self.tags:
++            raise ValueError('Dependency constraints need root and a nonempty POS inventory')
++        overlap = (self.relations & self.tags) | ({wrapper} & (self.relations | self.tags))
++        if overlap:
++            raise ValueError('Dependency relations, POS labels, and ROOT must be disjoint: ' + repr(sorted(overlap)))
++
++    def kind(self, node):
++        if isinstance(node, Dummy):
++            return 'marker'
++        if node.is_leaf():
++            return 'word'
++        if node.is_preterminal() and node.label in self.tags:
++            return 'anchor'
++        if node.label == self.wrapper:
++            return 'wrapper'
++        if node.label in self.relations and not node.is_preterminal():
++            return 'projection'
++        return 'invalid'
++
++    def stack(self, state, model):
++        return state.all_constituents(model)
++
++    def frames(self, state, model):
++        frames = []
++        for item in self.stack(state, model):
++            if isinstance(item, Dummy):
++                if len(item.label) != 1:
++                    raise ValueError('Only single-label markers are supported')
++                frames.append([item.label[0], []])
++            elif frames:
++                frames[-1][1].append(item)
++        return [Frame(label, tuple(children), sum(self.kind(c) == 'anchor' for c in children))
++                for label, children in frames]
++
++    def reason(self, action, state, model):
++        from stanza.models.constituency.canonical_top_down import (
++            CanonicalNT, CanonicalShift, CanonicalReduce, CanonicalFinish,
++        )
++        from stanza.models.constituency.canonical_bottom_up import (
++            CanonicalBUShift, CanonicalBUReduce, CanonicalBUFinish,
++        )
++        if state.broken or state.finished(model):
++            return 'The state is broken or already finished'
++        if isinstance(action, (CanonicalNT, CanonicalShift, CanonicalReduce, CanonicalFinish)):
++            return self.top_down(action, state, model) if model.transition_scheme is TransitionScheme.CANONICAL_TOP_DOWN else 'A canonical TD model is required'
++        if isinstance(action, (CanonicalBUShift, CanonicalBUReduce, CanonicalBUFinish)):
++            return self.bottom_up(action, state, model) if model.transition_scheme is TransitionScheme.CANONICAL_BOTTOM_UP else 'A canonical BU model is required'
++        return 'Action outside the canonical dependency inventory'
++
++    def top_down(self, action, state, model):
++        from stanza.models.constituency.canonical_top_down import (
++            CanonicalNT, CanonicalShift, CanonicalReduce, CanonicalFinish,
++        )
++        frames = self.frames(state, model)
++        m = state.sentence_length - state.word_position
++        if isinstance(action, CanonicalFinish):
++            if not frames and state.has_one_constituent() and m == 0:
++                tree = model.get_top_constituent(state.constituents)
++                if self.kind(tree) == 'wrapper' and len(tree.children) == 1 and tree.children[0].label == 'root':
++                    return None
++            return 'FINISH needs the completed unary ROOT wrapper'
++        if isinstance(action, CanonicalNT):
++            label = action.label[0]
++            if label == self.wrapper:
++                return None if state.empty_transitions() and state.empty_constituents and m > 0 else 'ROOT must open first'
++            if not frames or m == 0:
++                return 'An opening needs an active parent and remaining input'
++            parent = frames[-1]
++            if label == 'root':
++                return None if parent.label == self.wrapper and not parent.children and len(frames) == 1 else 'root is reserved for the sole sentence projection'
++            if parent.label not in self.relations:
++                return 'Only relation projections admit dependent or POS children'
++            if label in self.tags:
++                return None if parent.anchors == 0 else 'A second direct anchor is forbidden'
++            if label not in self.relations:
++                return 'Unknown relation/POS label'
++            u = sum(frame.label in self.relations and frame.anchors == 0 for frame in frames)
++            return None if u + 1 <= m else 'Opening exceeds anchor capacity (u + 1 > m)'
++        if isinstance(action, CanonicalShift):
++            if m <= 0 or len(frames) < 2 or frames[-1].label not in self.tags or frames[-1].children:
++                return 'SHIFT needs an empty POS marker and an unread word'
++            return None if frames[-2].label in self.relations and frames[-2].anchors == 0 else 'SHIFT would create a second direct anchor'
++        if isinstance(action, CanonicalReduce):
++            if not frames:
++                return 'REDUCE needs an open marker'
++            frame = frames[-1]
++            if frame.label in self.tags:
++                return None if len(frame.children) == 1 and self.kind(frame.children[0]) == 'word' else 'A POS node must wrap exactly one bare word'
++            if frame.label == self.wrapper:
++                return None if len(frames) == 1 and m == 0 and len(frame.children) == 1 and frame.children[0].label == 'root' and self.kind(frame.children[0]) == 'projection' else 'ROOT must contain exactly the complete root projection'
++            if frame.label not in self.relations or frame.anchors != 1:
++                return 'A projection must close with exactly one direct anchor'
++            if any(self.kind(child) not in ('anchor', 'projection') for child in frame.children):
++                return 'Invalid child in a dependency projection'
++            return None if frame.label != 'root' or m == 0 else 'root cannot close before the buffer is empty'
++        return 'Unknown TD action'
++
++    def bottom_up(self, action, state, model):
++        from stanza.models.constituency.canonical_bottom_up import (
++            CanonicalBUShift, CanonicalBUReduce, CanonicalBUFinish,
++        )
++        stack = self.stack(state, model)
++        m = state.sentence_length - state.word_position
++        if isinstance(action, CanonicalBUFinish):
++            return None if m == 0 and len(stack) == 1 and self.kind(stack[0]) == 'wrapper' else 'FINISH needs the completed ROOT wrapper'
++        if isinstance(action, CanonicalBUShift):
++            return None if m > 0 and (not stack or self.kind(stack[-1]) not in ('word', 'wrapper')) else 'SHIFT requires input and a completed POS node for the preceding word'
++        if not isinstance(action, CanonicalBUReduce) or action.arity > len(stack):
++            return 'Reduction arity exceeds the stack'
++        selected = stack[-action.arity:]
++        label = action.label[0]
++        if label in self.tags:
++            return None if action.arity == 1 and self.kind(selected[0]) == 'word' else 'POS reduction must wrap one bare word'
++        if label == self.wrapper:
++            return None if m == 0 and len(stack) == 1 and action.arity == 1 and stack[0].label == 'root' and self.kind(stack[0]) == 'projection' else 'ROOT must wrap the complete sentence root'
++        if label not in self.relations:
++            return 'Unknown relation label'
++        if any(self.kind(child) not in ('anchor', 'projection') or child.label == 'root' for child in selected):
++            return 'Relation reductions require POS anchors and non-root dependent projections'
++        anchors = sum(self.kind(child) == 'anchor' for child in selected)
++        if anchors != 1:
++            return 'Exactly one direct raw anchor is required'
++        if label == 'root':
++            return None if m == 0 and action.arity == len(stack) else 'root requires an empty buffer and the entire stack'
++        s = sum(self.kind(item) == 'anchor' for item in stack)
++        return None if s - 1 + m >= 1 else 'Non-root reduction consumes the last available anchor (s-1+m < 1)'
++
++
++def policy_from_trees(trees):
++    """Gold role inventories for static-oracle verification only."""
++    relations, tags = set(), set()
++    def visit(node):
++        if node.is_preterminal():
++            tags.add(node.label)
++        elif not node.is_leaf():
++            if node.label != 'ROOT':
++                relations.add(node.label)
++            for child in node.children:
++                visit(child)
++    for tree in trees:
++        visit(tree)
++    return DependencyPolicy(relations, tags)
++
++
++def install_action_hooks():
++    """Opt-in process-local dispatch; original canonical source stays unchanged."""
++    from stanza.models.constituency import canonical_top_down as td, canonical_bottom_up as bu
++    for cls in (td.CanonicalNT, td.CanonicalShift, td.CanonicalReduce, td.CanonicalFinish,
++                bu.CanonicalBUShift, bu.CanonicalBUReduce, bu.CanonicalBUFinish):
++        if getattr(cls.is_legal, '_dependency_dispatch', False):
++            continue
++        original = cls.is_legal
++        def dispatch(action, state, model, original=original):
++            policy = getattr(model, '_dependency_policy', None)
++            if policy is None:
++                return original(action, state, model)
++            return policy.reason(action, state, model) is None
++        dispatch._dependency_dispatch = True
++        cls.is_legal = dispatch
+diff --git a/stanza/models/constituency/generalised_oracle.py b/stanza/models/constituency/generalised_oracle.py
+new file mode 100644
+--- /dev/null
++++ b/stanza/models/constituency/generalised_oracle.py
+@@ -0,0 +1,328 @@
++"""Static generalised oracles copied from the supplied notebook definitions.
++
++Gold boundary target IDs are used only in oracle derivation, never decoding.
++"""
++
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++from typing import Any, Iterable, List, Optional, Sequence, Tuple, Union
++
++from stanza.models.constituency.parse_tree import Tree
++from stanza.models.constituency.tree_reader import read_trees
++
++OracleOp = Tuple[str, Optional[str]]
++
++def parse_ptb(ptb_string: str) -> Tree:
++    """Parse one PTB-style bracketed tree into a Stanza constituency Tree."""
++    trees = list(read_trees(ptb_string, use_tqdm=False))
++    if not trees:
++        raise ValueError(f"No tree found in string: {ptb_string!r}")
++    if len(trees) != 1:
++        raise ValueError(f"Expected exactly one tree, found {len(trees)}.")
++    return trees[0]
++
++
++def label_of(tree: Tree) -> str:
++    """Return the label stored on a Stanza Tree node."""
++    return tree.label
++
++
++def children_of(tree: Tree) -> List[Tree]:
++    """Return the children of a Stanza Tree node as a list."""
++    return list(tree.children or [])
++
++
++def make_tree(label: str, children: Optional[Sequence[Tree]] = None) -> Tree:
++    """Construct a Stanza Tree node.
++
++    Stanza versions expose the same logical constructor, but this helper keeps
++    construction localized in case a local environment uses keyword-only fields.
++    """
++    children = list(children or [])
++    try:
++        return Tree(label, children)
++    except TypeError:
++        return Tree(label=label, children=children)
++
++
++def is_leaf(tree: Tree) -> bool:
++    return len(children_of(tree)) == 0
++
++
++def is_preterminal(tree: Tree) -> bool:
++    children = children_of(tree)
++    return len(children) == 1 and is_leaf(children[0])
++
++
++def terminal_word(preterminal: Tree) -> str:
++    """Return the terminal word dominated by a preterminal."""
++    if not is_preterminal(preterminal):
++        raise ValueError(f"Expected a preterminal, found: {tree_to_ptb(preterminal)}")
++    return label_of(children_of(preterminal)[0])
++
++
++def get_sentence(tree: Tree) -> List[str]:
++    """Return the terminal yield of a Stanza Tree."""
++    if is_leaf(tree):
++        return [label_of(tree)]
++
++    words: List[str] = []
++    for child in children_of(tree):
++        words.extend(get_sentence(child))
++    return words
++
++
++def tree_to_ptb(tree: Tree) -> str:
++    """Return a single-line PTB string from a Stanza Tree."""
++    if is_leaf(tree):
++        return label_of(tree)
++    return f"({label_of(tree)} {' '.join(tree_to_ptb(child) for child in children_of(tree))})"
++
++
++def same_tree(left: Tree, right: Tree) -> bool:
++    """Exact structural comparison through the canonical PTB string form."""
++    return tree_to_ptb(left) == tree_to_ptb(right)
++
++@dataclass(frozen=True)
++class DBoundary:
++    """A delimiter introduced by D-SHIFT and consumed by its target node."""
++
++    target_id: int
++
++
++class TreeNavigator:
++    """Small helper for parent and child-index lookup in a Stanza Tree."""
++
++    def __init__(self, root: Tree):
++        self.root = root
++        self.parent_of: dict[int, Tree] = {}
++        self.child_index_of: dict[int, int] = {}
++        self._register(root)
++
++    def _register(self, node: Tree) -> None:
++        for index, child in enumerate(children_of(node)):
++            self.parent_of[id(child)] = node
++            self.child_index_of[id(child)] = index
++            self._register(child)
++
++    def highest_left_edge_phrasal_ancestor(self, preterminal: Tree) -> Optional[Tree]:
++        """
++        Return the highest phrasal ancestor reached by moving upward from a
++        preterminal while the current node is the first child of its parent.
++
++        The preterminal itself is not a target, because it is built by U-REDUCE.
++        """
++        current: Tree = preterminal
++        target: Optional[Tree] = None
++
++        while id(current) in self.parent_of:
++            parent = self.parent_of[id(current)]
++            child_index = self.child_index_of[id(current)]
++
++            if child_index != 0:
++                break
++
++            if not is_preterminal(parent):
++                target = parent
++
++            current = parent
++
++        return target
++
++
++def get_oracle_bottomup(tree: Tree) -> List[OracleOp]:
++    """
++    Return the delimiter-guided non-binary bottom-up oracle for a gold tree.
++
++    The oracle is deterministic for a fixed tree. It does not encode arity in
++    phrase-level reduction actions.  The final action is always FINISH.
++    """
++    oracle: List[OracleOp] = []
++    navigator = TreeNavigator(tree)
++
++    previous_parent_id: Optional[int] = None
++    terminal_index = 0
++
++    def shift_word(word: str, parent: Optional[Tree], preterminal: Optional[Tree]) -> Optional[DBoundary]:
++        nonlocal previous_parent_id, terminal_index
++
++        current_parent_id = id(parent) if parent is not None else None
++        is_first_terminal = terminal_index == 0
++        parent_changed = previous_parent_id is not None and current_parent_id != previous_parent_id
++
++        target = None
++        if preterminal is not None:
++            target = navigator.highest_left_edge_phrasal_ancestor(preterminal)
++
++        use_d_shift = target is not None and (is_first_terminal or parent_changed)
++
++        if use_d_shift:
++            oracle.append(("D-SHIFT", word))
++            boundary = DBoundary(target_id=id(target))
++        else:
++            oracle.append(("SHIFT", word))
++            boundary = None
++
++        previous_parent_id = current_parent_id
++        terminal_index += 1
++        return boundary
++
++    def visit(node: Tree, parent: Optional[Tree] = None) -> Optional[DBoundary]:
++        if is_leaf(node):
++            return shift_word(label_of(node), parent, preterminal=None)
++
++        if is_preterminal(node):
++            boundary = shift_word(terminal_word(node), parent, preterminal=node)
++            oracle.append(("NT", label_of(node)))
++            oracle.append(("U-REDUCE", None))
++            return boundary
++
++        child_boundaries = [visit(child, parent=node) for child in children_of(node)]
++
++        oracle.append(("NT", label_of(node)))
++        active_boundaries = [boundary for boundary in child_boundaries if boundary is not None]
++
++        if not active_boundaries:
++            oracle.append(("REDUCE", None))
++            return None
++
++        if len(active_boundaries) > 1:
++            raise ValueError(
++                f"Multiple active delimiters reached node {label_of(node)}: {active_boundaries}"
++            )
++
++        active = active_boundaries[0]
++        if active.target_id == id(node):
++            oracle.append(("REDUCE", None))
++            return None
++
++        oracle.append(("D-REDUCE", None))
++        return active
++
++    final_boundary = visit(tree)
++    if final_boundary is not None:
++        raise ValueError(f"Unconsumed delimiter boundary: {final_boundary}")
++
++    oracle.append(("FINISH", None))
++    return oracle
++
++
++def get_oracle_topdown(tree: Tree) -> List[OracleOp]:
++    """Return the non-binary top-down oracle for a gold tree.
++
++    The oracle is deterministic for a fixed tree.  It does not encode arity in
++    phrase-level reduction actions.  The final action is always FINISH.
++    """
++    oracle: List[OracleOp] = []
++
++    def visit(node: Tree) -> None:
++        if is_leaf(node):
++            raise ValueError(
++                "Top-down oracle should visit terminals through their preterminal parent. "
++                f"Unexpected leaf: {label_of(node)!r}"
++            )
++
++        if is_preterminal(node):
++            oracle.append(("NT", label_of(node)))
++            oracle.append(("SHIFT", terminal_word(node)))
++            oracle.append(("U-REDUCE", None))
++            return
++
++        oracle.append(("NT", label_of(node)))
++        for child in children_of(node):
++            visit(child)
++        oracle.append(("REDUCE", None))
++
++    visit(tree)
++    oracle.append(("FINISH", None))
++    return oracle
++
++
++def get_oracle_inorder(tree: Tree) -> List[OracleOp]:
++    """Return the delimiter-guided non-binary in-order oracle for a gold tree.
++
++    The oracle is deterministic for a fixed tree.  It does not encode arity in
++    phrase-level reduction actions.  The final action is always FINISH.
++    """
++    oracle: List[OracleOp] = []
++    navigator = TreeNavigator(tree)
++
++    previous_parent_id: Optional[int] = None
++    terminal_index = 0
++
++    def shift_word(word: str, parent: Optional[Tree], preterminal: Optional[Tree]) -> Optional[DBoundary]:
++        nonlocal previous_parent_id, terminal_index
++
++        current_parent_id = id(parent) if parent is not None else None
++        is_first_terminal = terminal_index == 0
++        parent_changed = previous_parent_id is not None and current_parent_id != previous_parent_id
++
++        target = None
++        if preterminal is not None:
++            target = navigator.highest_left_edge_phrasal_ancestor(preterminal)
++
++        use_d_shift = target is not None and (is_first_terminal or parent_changed)
++
++        if use_d_shift:
++            oracle.append(("D-SHIFT", word))
++            boundary = DBoundary(target_id=id(target))
++        else:
++            oracle.append(("SHIFT", word))
++            boundary = None
++
++        previous_parent_id = current_parent_id
++        terminal_index += 1
++        return boundary
++
++    def visit(node: Tree, parent: Optional[Tree] = None) -> Optional[DBoundary]:
++        if is_leaf(node):
++            return shift_word(label_of(node), parent, preterminal=None)
++
++        if is_preterminal(node):
++            boundary = shift_word(terminal_word(node), parent, preterminal=node)
++            oracle.append(("NT", label_of(node)))
++            oracle.append(("U-REDUCE", None))
++            return boundary
++
++        children = children_of(node)
++        if not children:
++            raise ValueError(f"Unexpected empty phrasal node: {label_of(node)!r}")
++
++        active_boundaries: List[DBoundary] = []
++
++        first_boundary = visit(children[0], parent=node)
++        if first_boundary is not None:
++            active_boundaries.append(first_boundary)
++
++        oracle.append(("NT", label_of(node)))
++
++        for child in children[1:]:
++            boundary = visit(child, parent=node)
++            if boundary is not None:
++                active_boundaries.append(boundary)
++
++        if not active_boundaries:
++            oracle.append(("REDUCE", None))
++            return None
++
++        if len(active_boundaries) > 1:
++            raise ValueError(
++                f"Multiple active delimiters reached node {label_of(node)}: {active_boundaries}"
++            )
++
++        active = active_boundaries[0]
++        if active.target_id == id(node):
++            oracle.append(("REDUCE", None))
++            return None
++
++        oracle.append(("D-REDUCE", None))
++        return active
++
++    final_boundary = visit(tree)
++    if final_boundary is not None:
++        raise ValueError(f"Unconsumed delimiter boundary: {final_boundary}")
++
++    oracle.append(("FINISH", None))
++    return oracle
+diff --git a/stanza/models/constituency/generalised_transitions.py b/stanza/models/constituency/generalised_transitions.py
+new file mode 100644
+--- /dev/null
++++ b/stanza/models/constituency/generalised_transitions.py
+@@ -0,0 +1,319 @@
++"""Delimiter-guided BU/TD/IO, preserving the supplied notebook action strings.
++
++TD's notebook peeks at the next oracle action to determine an NT's role. Here
++the marker starts pending; an executed child NT materialises its phrase boundary.
++An executed SHIFT leaves it as a POS marker. No gold suffix is consulted.
++"""
++from dataclasses import dataclass
++
++from stanza.models.constituency.parse_transitions import Transition, TransitionScheme, Dummy, CloseConstituent, too_many_unary_nodes
++
++
++SCHEMES = {TransitionScheme.GENERALISED_BOTTOM_UP: 'bu',
++           TransitionScheme.GENERALISED_TOP_DOWN: 'td',
++           TransitionScheme.GENERALISED_IN_ORDER: 'io'}
++
++
++@dataclass(frozen=True)
++class Delimiter:
++    label: tuple = ()  # distinct from every nonempty NT label
++
++    def is_preterminal(self):
++        return False
++
++    def __format__(self, spec):
++        return 'D'
++
++    def __repr__(self):
++        return 'D'
++
++
++@dataclass
++class PushSequence:
++    nodes: list
++
++
++def kind(model):
++    return SCHEMES.get(model.transition_scheme)
++
++
++def stack_items(state, model):
++    result = []
++    stack = state.constituents
++    while stack.parent is not None:
++        result.append((stack, model.get_top_constituent(stack)))
++        stack = stack.pop()
++    return list(reversed(result))
++
++
++def is_tree(item):
++    return not isinstance(item, (Dummy, Delimiter))
++
++
++def root_complete(state, model):
++    if state.num_opens or not state.empty_word_queue() or not state.has_one_constituent():
++        return False
++    tree = model.get_top_constituent(state.constituents)
++    return is_tree(tree) and not tree.is_leaf() and tree.label in model.root_labels
++
++
++def phrase_domain(items, system):
++    """Return label-marker index, delimiter index and ordered child indices."""
++    if not items:
++        return None
++    values = [value for _, value in items]
++    if system == 'bu':
++        marker = len(values) - 1
++        if not isinstance(values[marker], Dummy):
++            return None
++        delimiter = next((index for index in range(marker - 1, -1, -1)
++                          if isinstance(values[index], Delimiter)), None)
++        children = list(range(0 if delimiter is None else delimiter + 1, marker))
++        if children and all(is_tree(values[index]) and not values[index].is_leaf() for index in children):
++            return marker, delimiter, children
++        return None
++    for marker in range(len(values) - 1, -1, -1):
++        if not isinstance(values[marker], Dummy):
++            continue
++        if system == 'td':
++            delimiter = marker - 1
++            if delimiter < 0 or not isinstance(values[delimiter], Delimiter):
++                continue
++            children = list(range(marker + 1, len(values)))
++        else:
++            delimiter = next((index for index in range(marker - 1, -1, -1)
++                              if isinstance(values[index], Delimiter)), None)
++            if delimiter is None:
++                continue
++            left = list(range(delimiter + 1, marker))
++            if not left:
++                continue
++            children = left + list(range(marker + 1, len(values)))
++        if children and all(is_tree(values[index]) and not values[index].is_leaf() for index in children):
++            return marker, delimiter, children
++    return None
++
++
++class GeneralisedAction(Transition):
++    op = None
++
++    def short_name(self):
++        return self.op
++
++    def __repr__(self):
++        return type(self).__name__
++
++    def __eq__(self, other):
++        return type(self) is type(other)
++
++    def __hash__(self):
++        return hash(type(self).__name__)
++
++
++class GeneralisedShift(GeneralisedAction):
++    op = 'SHIFT'
++    with_delimiter = False
++
++    def is_legal(self, state, model):
++        system = kind(model)
++        if system is None or state.finished(model) or state.empty_word_queue() or root_complete(state, model):
++            return False
++        items = stack_items(state, model)
++        if any(is_tree(value) and value.is_leaf() for _, value in items):
++            return False
++        if system == 'td':
++            return (not self.with_delimiter and state.num_opens >= 2 and items
++                    and isinstance(items[-1][1], Dummy)
++                    and (len(items) < 2 or not isinstance(items[-2][1], Delimiter)))
++        if system == 'bu' and items and isinstance(items[-1][1], Dummy):
++            return False
++        if system == 'io' and not any(isinstance(value, Delimiter) for _, value in items):
++            return self.with_delimiter and not items
++        return True
++
++    def update_state(self, state, model):
++        word = model.transform_word_to_constituent(state)
++        if self.with_delimiter:
++            return state.word_position + 1, state.constituents, word, GeneralisedDShift
++        return state.word_position + 1, state.constituents, word, None
++
++
++class GeneralisedDShift(GeneralisedShift):
++    op = 'D-SHIFT'
++    with_delimiter = True
++
++    @staticmethod
++    def build_constituents(model, data):
++        delimiters = model.dummy_constituents([Delimiter() for _ in data])
++        return [PushSequence([delimiter, word]) for delimiter, word in zip(delimiters, data)]
++
++
++class GeneralisedNT(GeneralisedAction):
++    op = 'NT'
++
++    def __init__(self, label):
++        if not isinstance(label, str) or not label:
++            raise ValueError('GeneralisedNT requires a nonempty label')
++        self.label = (label,)
++
++    def delta_opens(self):
++        return 1
++
++    def is_legal(self, state, model):
++        system = kind(model)
++        if system is None or state.finished(model) or root_complete(state, model):
++            return False
++        items = stack_items(state, model)
++        if state.num_opens >= (state.sentence_length + 1) * (model.unary_limit + 2):
++            return False
++        if system == 'td':
++            if state.empty_word_queue() or any(is_tree(value) and value.is_leaf() for _, value in items):
++                return False
++            if self.label[0] in model.root_labels:
++                return state.empty_transitions() and not items
++            return state.num_opens > 0
++        if not items or not is_tree(items[-1][1]):
++            return False
++        if items[-1][1].is_leaf():
++            return self.label[0] not in model.root_labels
++        candidate = items + [(None, Dummy(self.label))]
++        domain = phrase_domain(candidate, system)
++        if domain is None:
++            return False
++        _, delimiter, children = domain
++        if self.label[0] in model.root_labels:
++            return (system == 'io' or state.empty_word_queue()) and (delimiter is None or delimiter == 0)
++        if delimiter is None and len(children) == 1 and too_many_unary_nodes(candidate[children[0]][1], model.unary_limit):
++            return False
++        return True
++
++    def update_state(self, state, model):
++        sequence = [Dummy(self.label)]
++        stack = state.constituents
++        if kind(model) == 'td' and not state.empty_constituents:
++            top = model.get_top_constituent(stack)
++            if isinstance(top, Dummy):
++                # Resolve the existing pending NT as a phrase from this executed
++                # child NT, keeping the same surface action inventory.
++                stack = stack.pop()
++                sequence = [Delimiter(), top, Dummy(self.label)]
++        return state.word_position, stack, sequence, GeneralisedNT
++
++    @staticmethod
++    def build_constituents(model, data):
++        flattened = model.dummy_constituents([node for sequence in data for node in sequence])
++        output, offset = [], 0
++        for sequence in data:
++            output.append(PushSequence(flattened[offset:offset + len(sequence)]))
++            offset += len(sequence)
++        return output
++
++    def __repr__(self):
++        return 'GeneralisedNT(%r)' % self.label[0]
++
++    def __eq__(self, other):
++        return isinstance(other, GeneralisedNT) and self.label == other.label
++
++    def __hash__(self):
++        return hash(('GeneralisedNT', self.label))
++
++
++class GeneralisedUReduce(GeneralisedAction):
++    op = 'U-REDUCE'
++
++    def delta_opens(self):
++        return -1
++
++    def is_legal(self, state, model):
++        system = kind(model)
++        if system is None or state.finished(model):
++            return False
++        items = stack_items(state, model)
++        if len(items) < 2:
++            return False
++        marker, child = (items[-2][1], items[-1][1]) if system == 'td' else (items[-1][1], items[-2][1])
++        return (isinstance(marker, Dummy) and marker.label[0] not in model.root_labels
++                and is_tree(child) and child.is_leaf())
++
++    def update_state(self, state, model):
++        stack = state.constituents
++        if kind(model) == 'td':
++            child = stack.value
++            stack = stack.pop()
++            label = model.get_top_constituent(stack).label
++            stack = stack.pop()
++        else:
++            label = model.get_top_constituent(stack).label
++            stack = stack.pop()
++            child = stack.value
++            stack = stack.pop()
++        return state.word_position, stack, (label, [child]), CloseConstituent
++
++
++class GeneralisedReduce(GeneralisedAction):
++    op = 'REDUCE'
++    keep_delimiter = False
++
++    def delta_opens(self):
++        return -1
++
++    def is_legal(self, state, model):
++        system = kind(model)
++        if system is None or state.finished(model) or root_complete(state, model):
++            return False
++        if self.keep_delimiter and system == 'td':
++            return False
++        items = stack_items(state, model)
++        domain = phrase_domain(items, system)
++        if domain is None:
++            return False
++        marker, delimiter, children = domain
++        label = items[marker][1].label[0]
++        if self.keep_delimiter and delimiter is None:
++            return False
++        if label in model.root_labels:
++            return (not self.keep_delimiter and state.empty_word_queue()
++                    and (delimiter is None or delimiter == 0))
++        # IO has no no-delimiter fallback: retain its outer boundary for ROOT.
++        if system == 'io' and delimiter == 0 and not self.keep_delimiter:
++            return False
++        if system != 'td' and len(children) == 1 and (self.keep_delimiter or delimiter is None):
++            return not too_many_unary_nodes(items[children[0]][1], model.unary_limit)
++        return True
++
++    def update_state(self, state, model):
++        items = stack_items(state, model)
++        marker, delimiter, indices = phrase_domain(items, kind(model))
++        label = items[marker][1].label
++        children = [items[index][0].value for index in indices]
++        if delimiter is None:
++            prefix = items[0][0].pop()
++        elif self.keep_delimiter:
++            prefix = items[delimiter][0]  # preserve the existing delimiter and neural state
++        else:
++            prefix = items[delimiter][0].pop()
++        return state.word_position, prefix, (label, children), CloseConstituent
++
++
++class GeneralisedDReduce(GeneralisedReduce):
++    op = 'D-REDUCE'
++    keep_delimiter = True
++
++
++class GeneralisedFinish(GeneralisedAction):
++    op = 'FINISH'
++
++    def is_legal(self, state, model):
++        return kind(model) is not None and not state.finished(model) and root_complete(state, model)
++
++    def update_state(self, state, model):
++        return state.word_position, state.constituents, None, None
++
++
++def build_generalised_sequence(tree, system):
++    from stanza.models.constituency.generalised_oracle import get_oracle_bottomup, get_oracle_topdown, get_oracle_inorder
++    oracle = {'bu': get_oracle_bottomup, 'td': get_oracle_topdown, 'io': get_oracle_inorder}[system](tree)
++    actions = {'SHIFT': GeneralisedShift, 'D-SHIFT': GeneralisedDShift,
++               'U-REDUCE': GeneralisedUReduce, 'REDUCE': GeneralisedReduce,
++               'D-REDUCE': GeneralisedDReduce, 'FINISH': GeneralisedFinish}
++    return [GeneralisedNT(value) if op == 'NT' else actions[op]() for op, value in oracle]
+diff --git a/stanza/models/constituency/lstm_model.py b/stanza/models/constituency/lstm_model.py
+--- a/stanza/models/constituency/lstm_model.py
++++ b/stanza/models/constituency/lstm_model.py
+@@ -898,12 +898,14 @@
+ 
+     def transform_word_to_constituent(self, state):
+         word_node = state.get_word(state.word_position)
+-        word = word_node.value
++        tagged_word = word_node.value
++        word = (tagged_word.children[0] if self.transition_scheme in (TransitionScheme.CANONICAL_TOP_DOWN, TransitionScheme.CANONICAL_BOTTOM_UP, TransitionScheme.CANONICAL_IN_ORDER, TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER)
++                else tagged_word)
+         if self.constituency_composition == ConstituencyComposition.TREE_LSTM:
+             return Constituent(word, word_node.hx.view(self.num_tree_lstm_layers, self.hidden_size), self.word_zeros.view(self.num_tree_lstm_layers, self.hidden_size))
+         elif self.constituency_composition == ConstituencyComposition.TREE_LSTM_CX:
+             # the UNK tag will be trained thanks to occasionally dropping out tags
+-            tag = word.label
++            tag = tagged_word.label
+             tree_hx = word_node.hx.view(self.num_tree_lstm_layers, self.hidden_size)
+             tag_tensor = self.tag_tensors[self.tag_map.get(tag, UNK_ID)]
+             tree_cx = self.constituent_reduce_embedding(tag_tensor)
+@@ -1212,7 +1214,8 @@
+                             break
+                     else: # yeah, else on a for loop, deal with it
+                         pred_trans[idx] = None
+-                        scores[idx] = None
++                        # bulk_apply marks this sentence broken; a tensor cannot hold None.
++                        scores[idx] = 0.0
+ 
+         return predictions, pred_trans, scores.squeeze(1)
+ 
+diff --git a/stanza/models/constituency/parse_transitions.py b/stanza/models/constituency/parse_transitions.py
+--- a/stanza/models/constituency/parse_transitions.py
++++ b/stanza/models/constituency/parse_transitions.py
+@@ -1,5 +1,5 @@
+ """
+-Defines a series of transitions (open a constituent, close a constituent, etc)
++Defines a series of transitions (shift, open, close, arity-specific reduce, etc)
+ """
+ 
+ from abc import ABC, abstractmethod
+@@ -55,6 +55,16 @@
+     # score: 0.8166
+     IN_ORDER_UNARY     = 6, "inu"
+ 
++    # direct non-binary bottom-up: Shift, Reduce(label, arity)
++    # POS preterminals are supplied by the tagger, as in the other schemes.
++    BOTTOM_UP          = 7, "bu"
++    CANONICAL_TOP_DOWN = 8, "ctd"
++    CANONICAL_BOTTOM_UP = 9, "cbu"
++    CANONICAL_IN_ORDER = 10, "cio"
++    GENERALISED_BOTTOM_UP = 11, "gbu"
++    GENERALISED_TOP_DOWN = 12, "gtd"
++    GENERALISED_IN_ORDER = 13, "gio"
++
+ @functools.total_ordering
+ class Transition(ABC):
+     """
+@@ -146,10 +156,51 @@
+         deserialize strings in a possibly untrusted manner when
+         loading from a checkpoint
+         """
++        from stanza.models.constituency.canonical_top_down import (
++            CanonicalNT, CanonicalShift, CanonicalReduce, CanonicalFinish,
++        )
++        canonical = {'CanonicalShift': CanonicalShift, 'CanonicalReduce': CanonicalReduce,
++                     'CanonicalFinish': CanonicalFinish}
++        if desc in canonical:
++            return canonical[desc]()
++        if desc.startswith('CanonicalNT(') and desc.endswith(')'):
++            return CanonicalNT(ast.literal_eval(desc[len('CanonicalNT('):-1]))
++        from stanza.models.constituency.canonical_bottom_up import (
++            CanonicalBUShift, CanonicalBUReduce, CanonicalBUFinish,
++        )
++        if desc == 'CanonicalBUShift':
++            return CanonicalBUShift()
++        if desc == 'CanonicalBUFinish':
++            return CanonicalBUFinish()
++        if desc.startswith('CanonicalBUReduce(') and desc.endswith(')'):
++            label, arity = ast.literal_eval(desc[len('CanonicalBUReduce('):-1])
++            return CanonicalBUReduce(label, arity)
++        from stanza.models.constituency.canonical_in_order import (
++            CanonicalIOShift, CanonicalIONT, CanonicalIOReduce, CanonicalIOFinish,
++        )
++        io_actions = {'CanonicalIOShift': CanonicalIOShift, 'CanonicalIOReduce': CanonicalIOReduce,
++                      'CanonicalIOFinish': CanonicalIOFinish}
++        if desc in io_actions:
++            return io_actions[desc]()
++        if desc.startswith('CanonicalIONT(') and desc.endswith(')'):
++            return CanonicalIONT(ast.literal_eval(desc[len('CanonicalIONT('):-1]))
++        from stanza.models.constituency.generalised_transitions import (
++            GeneralisedShift, GeneralisedDShift, GeneralisedNT, GeneralisedUReduce,
++            GeneralisedReduce, GeneralisedDReduce, GeneralisedFinish,
++        )
++        generalised = {cls.__name__: cls for cls in (GeneralisedShift, GeneralisedDShift,
++            GeneralisedUReduce, GeneralisedReduce, GeneralisedDReduce, GeneralisedFinish)}
++        if desc in generalised:
++            return generalised[desc]()
++        if desc.startswith('GeneralisedNT(') and desc.endswith(')'):
++            return GeneralisedNT(ast.literal_eval(desc[len('GeneralisedNT('):-1]))
+         if desc == 'Shift':
+             return Shift()
+         if desc == 'CloseConstituent':
+             return CloseConstituent()
++        if desc.startswith('Reduce(') and desc.endswith(')'):
++            label, arity = ast.literal_eval(desc[len('Reduce('):-1])
++            return Reduce(label, arity)
+         labels = desc.split("(", maxsplit=1)
+         if labels[0] not in ('CompoundUnary', 'OpenConstituent', 'Finalize'):
+             raise ValueError("Unknown Transition %s" % desc)
+@@ -185,6 +236,8 @@
+         """
+         if state.empty_word_queue():
+             return False
++        if model.transition_scheme is TransitionScheme.BOTTOM_UP:
++            return True
+         if model.is_top_down:
+             # top down transition sequences cannot shift if there are currently no
+             # Open transitions on the stack.  in such a case, the new constituent
+@@ -233,6 +286,62 @@
+ 
+     def __hash__(self):
+         return hash(37)
++
++class Reduce(Transition):
++    """Build one labeled constituent from the top ``arity`` completed trees.
++
++    Labels and arities are jointly classified actions.  Unary constituents
++    use arity 1; no binarization, open marker, or compound unary is used.
++    """
++    def __init__(self, label, arity):
++        if not isinstance(label, str) or not label:
++            raise ValueError("Reduce requires a non-empty string label")
++        if isinstance(arity, bool) or not isinstance(arity, int) or arity < 1:
++            raise ValueError("Reduce requires a positive integer arity")
++        # Stanza's composition interface uses tuples, even for one label.
++        self.label = (label,)
++        self.arity = arity
++
++    def update_state(self, state, model):
++        if state.num_constituents() < self.arity:
++            raise ValueError("Cannot apply %s to %d constituents" % (self, state.num_constituents()))
++        children = []
++        constituents = state.constituents
++        for _ in range(self.arity):
++            children.append(constituents.value)
++            constituents = constituents.pop()
++        children.reverse()
++        # Reuse the batched neural/tree composition, without an open marker.
++        return state.word_position, constituents, (self.label, children), CloseConstituent
++
++    def is_legal(self, state, model):
++        if model.transition_scheme is not TransitionScheme.BOTTOM_UP:
++            return False
++        if state.finished(model) or state.num_constituents() < self.arity:
++            return False
++        if self.label[0] in model.root_labels:
++            # A root may only cover the entire consumed sentence.
++            return state.empty_word_queue() and state.num_constituents() == self.arity
++        if self.arity == 1:
++            # Bound unary wrapping to prevent infinite greedy derivations.
++            return not too_many_unary_nodes(model.get_top_constituent(state.constituents), model.unary_limit)
++        return True
++
++    def short_name(self):
++        return "Reduce"
++
++    def short_label(self):
++        return "Reduce(%s,%d)" % (self.label[0], self.arity)
++
++    def __repr__(self):
++        return "Reduce(%r, %d)" % (self.label[0], self.arity)
++
++    def __eq__(self, other):
++        return isinstance(other, Reduce) and self.label == other.label and self.arity == other.arity
++
++    def __hash__(self):
++        return hash(("Reduce", self.label, self.arity))
++
+ 
+ class CompoundUnary(Transition):
+     def __init__(self, *label):
+@@ -635,9 +744,12 @@
+     def __hash__(self):
+         return hash(93)
+ 
+-def check_transitions(train_transitions, other_transitions, treebank_name):
++def check_transitions(train_transitions, other_transitions, treebank_name, allow_unseen_arity=False, allow_unseen_canonical=False):
+     """
+     Check that all the transitions in the other dataset are known in the train set
++
++    With allow_unseen_arity, a Reduce with a known label and unseen arity
++    is warned about rather than added to the inventory (development only).
+ 
+     Weird nested unaries are warned rather than failed as long as the
+     components are all known
+@@ -649,6 +761,19 @@
+     unknown_transitions = set()
+     for trans in other_transitions:
+         if trans not in train_transitions:
++            if allow_unseen_canonical:
++                from stanza.models.constituency.canonical_top_down import CanonicalNT
++                from stanza.models.constituency.canonical_bottom_up import CanonicalBUReduce
++                from stanza.models.constituency.canonical_in_order import CanonicalIONT
++                from stanza.models.constituency.generalised_transitions import GeneralisedNT
++                if isinstance(trans, (CanonicalNT, CanonicalBUReduce, CanonicalIONT, GeneralisedNT)):
++                    logger.warning("Unseen canonical label/arity in %s: %s; the action inventory remains training-only", treebank_name, trans)
++                    continue
++            if allow_unseen_arity and isinstance(trans, Reduce) and any(
++                    isinstance(known, Reduce) and known.label == trans.label
++                    for known in train_transitions):
++                logger.warning("Unseen reduction arity in %s: %s; the action inventory remains training-only", treebank_name, trans)
++                continue
+             for component in trans.components():
+                 if component not in train_transitions:
+                     raise RuntimeError("Found transition {} in the {} set which don't exist in the train set".format(trans, treebank_name))
+diff --git a/stanza/models/constituency/parser_training.py b/stanza/models/constituency/parser_training.py
+--- a/stanza/models/constituency/parser_training.py
++++ b/stanza/models/constituency/parser_training.py
+@@ -142,6 +142,9 @@
+     Builds a Trainer (with model) and the train_sequences and transitions for the given trees.
+     """
+     train_constituents = Tree.get_unique_constituent_labels(train_trees)
++    if args['transition_scheme'] in (TransitionScheme.CANONICAL_TOP_DOWN, TransitionScheme.CANONICAL_BOTTOM_UP, TransitionScheme.CANONICAL_IN_ORDER, TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER):
++        from stanza.models.constituency.canonical_top_down import canonical_labels
++        train_constituents = canonical_labels(train_trees)
+     tlogger.info("Unique constituents in training set: %s", train_constituents)
+     if args['check_valid_states']:
+         check_constituents(train_constituents, dev_trees, "dev", fail=args['strict_check_constituents'])
+@@ -178,7 +181,9 @@
+     tlogger.info("Unique transitions in training set:\n  %s", "\n  ".join(map(lambda x: ("%s: %d" % (x, train_transition_counts.get(x))), train_transitions)))
+     expanded_train_transitions = set(train_transitions + [x for trans in train_transitions for x in trans.components()])
+     if args['check_valid_states']:
+-        parse_transitions.check_transitions(expanded_train_transitions, dev_transitions, "dev")
++        parse_transitions.check_transitions(expanded_train_transitions, dev_transitions, "dev",
++                                            allow_unseen_arity=args['transition_scheme'] is TransitionScheme.BOTTOM_UP,
++                                            allow_unseen_canonical=args['transition_scheme'] in (TransitionScheme.CANONICAL_TOP_DOWN, TransitionScheme.CANONICAL_BOTTOM_UP, TransitionScheme.CANONICAL_IN_ORDER, TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER))
+         # theoretically could just train based on the items in the silver dataset
+         parse_transitions.check_transitions(expanded_train_transitions, silver_transitions, "silver")
+ 
+@@ -413,7 +418,25 @@
+ 
+     # TODO: refactor the oracle choice into the transition scheme?
+     oracle = None
+-    if args['transition_scheme'] is TransitionScheme.IN_ORDER:
++    if args['transition_scheme'] is TransitionScheme.BOTTOM_UP:
++        tlogger.info("BOTTOM_UP uses static gold sequences and teacher forcing; dynamic oracles are not enabled")
++    elif args['transition_scheme'] is TransitionScheme.CANONICAL_TOP_DOWN:
++        if args.get('oracle_frequency', 0) or args.get('oracle_forced_errors', 0) or args.get('oracle_level') != 0:
++            raise ValueError('CANONICAL_TOP_DOWN currently requires static oracle: set all oracle options to 0')
++        tlogger.info("CANONICAL_TOP_DOWN uses NT(label), bare-word SHIFT, REDUCE, FINISH and static teacher forcing")
++    elif args['transition_scheme'] is TransitionScheme.CANONICAL_BOTTOM_UP:
++        if args.get('oracle_frequency', 0) or args.get('oracle_forced_errors', 0) or args.get('oracle_level') != 0:
++            raise ValueError('CANONICAL_BOTTOM_UP currently requires static oracle: set all oracle options to 0')
++        tlogger.info("CANONICAL_BOTTOM_UP uses bare-word SHIFT, REDUCE(label, arity) including POS, FINISH and static teacher forcing")
++    elif args['transition_scheme'] is TransitionScheme.CANONICAL_IN_ORDER:
++        if args.get('oracle_frequency', 0) or args.get('oracle_forced_errors', 0) or args.get('oracle_level') != 0:
++            raise ValueError('CANONICAL_IN_ORDER currently requires static oracle: set all oracle options to 0')
++        tlogger.info("CANONICAL_IN_ORDER uses bare-word SHIFT, left-corner NT(label), generic REDUCE and FINISH; static teacher forcing, future reference")
++    elif args['transition_scheme'] in (TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER):
++        if args.get('oracle_frequency', 0) or args.get('oracle_forced_errors', 0) or args.get('oracle_level') != 0:
++            raise ValueError('Generalised schemes currently require static oracle: set all oracle options to 0')
++        tlogger.info("Generalised delimiter-guided parsing uses static teacher forcing; no dynamic oracle")
++    elif args['transition_scheme'] is TransitionScheme.IN_ORDER:
+         oracle = InOrderOracle(trainer.root_labels, args['oracle_level'], args['additional_oracle_levels'], args['deactivated_oracle_levels'])
+     elif args['transition_scheme'] is TransitionScheme.IN_ORDER_COMPOUND:
+         oracle = InOrderCompoundOracle(trainer.root_labels, args['oracle_level'], args['additional_oracle_levels'], args['deactivated_oracle_levels'])
+@@ -749,7 +772,7 @@
+         #generated_treebanks = [best_treebank] + generated_treebanks
+ 
+         # TODO: if the model is dropping trees, this will not work
+-        full_results = [ParseResult(parses[0].gold, [p.predictions[0] for p in parses], None, None)
++        full_results = [ParseResult(parses[0].gold, [p.predictions[0] for p in parses if p.predictions], None, None)
+                         for parses in zip(*generated_treebanks)]
+ 
+     if len(full_results) < len(retagged_trees):
+@@ -768,6 +791,9 @@
+         else:
+             with open(pred_file, 'w') as fout:
+                 for tree in full_results:
++                    if not tree.predictions:
++                        fout.write("\n")
++                        continue
+                     output_tree = tree.predictions[0].tree
+                     if args['predict_output_gold_tags']:
+                         output_tree = output_tree.replace_tags(tree.gold)
+@@ -778,6 +804,9 @@
+                 pred_file = os.path.join(args['predict_dir'], args['predict_file'] + ".%03d.pred.mrg" % i)
+                 with open(pred_file, 'w') as fout:
+                     for tree in generated_treebanks[-(i+1)]:
++                        if not tree.predictions:
++                            fout.write("\n")
++                            continue
+                         output_tree = tree.predictions[0].tree
+                         if args['predict_output_gold_tags']:
+                             output_tree = output_tree.replace_tags(tree.gold)
+@@ -789,25 +818,29 @@
+                     fout.write(args['predict_format'].format(tree.gold))
+                     fout.write("\n")
+ 
+-    if len(full_results) == 0:
+-        return 0.0, 0.0
++    completed = [result for result in full_results if result.predictions]
++    coverage = len(completed) / len(full_results) if full_results else 0.0
++    if completed != full_results:
++        tlogger.info("Completed %d/%d parses; scaling bracket F1 by completion", len(completed), len(full_results))
++    if not completed:
++        return 0.0, 0.0, []
+     if evaluator is None:
+         if num_generate > 0:
+             kbest = max(len(fr.predictions) for fr in full_results)
+         else:
+             kbest = None
+         with EvaluateParser(kbest=kbest) as evaluator:
+-            response = evaluator.process(full_results)
++            response = evaluator.process(completed)
+     else:
+-        response = evaluator.process(full_results)
++        response = evaluator.process(completed)
+ 
+     if analyze_first_errors and args['transition_scheme'] is TransitionScheme.IN_ORDER:
+         errors = Counter()
+-        for result in full_results:
++        for result in completed:
+             first_error = error_analysis_in_order.analyze_tree(result.gold, result.predictions[0].tree)
+             errors[first_error] += 1
+         log_lines = ["%30s: %d" % (key.name, errors[key]) for key in error_analysis_in_order.FirstError]
+         tlogger.info("First error frequency:\n  %s", "\n  ".join(log_lines))
+ 
+-    kbestF1 = response.kbestF1 if response.HasField("kbestF1") else None
+-    return response.f1, kbestF1, response.treeF1
++    kbestF1 = response.kbestF1 * coverage if response.HasField("kbestF1") else None
++    return response.f1 * coverage, kbestF1, response.treeF1
+diff --git a/stanza/models/constituency/state.py b/stanza/models/constituency/state.py
+--- a/stanza/models/constituency/state.py
++++ b/stanza/models/constituency/state.py
+@@ -62,6 +62,23 @@
+         return self.word_queue[pos+1]
+ 
+     def finished(self, model):
++        from stanza.models.constituency.parse_transitions import TransitionScheme
++        if model.transition_scheme is TransitionScheme.CANONICAL_TOP_DOWN:
++            from stanza.models.constituency.canonical_top_down import CanonicalFinish
++            return (not self.empty_transitions()
++                    and isinstance(model.get_top_transition(self.transitions), CanonicalFinish))
++        if model.transition_scheme is TransitionScheme.CANONICAL_BOTTOM_UP:
++            from stanza.models.constituency.canonical_bottom_up import CanonicalBUFinish
++            return (not self.empty_transitions()
++                    and isinstance(model.get_top_transition(self.transitions), CanonicalBUFinish))
++        if model.transition_scheme is TransitionScheme.CANONICAL_IN_ORDER:
++            from stanza.models.constituency.canonical_in_order import CanonicalIOFinish
++            return (not self.empty_transitions()
++                    and isinstance(model.get_top_transition(self.transitions), CanonicalIOFinish))
++        if model.transition_scheme in (TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER):
++            from stanza.models.constituency.generalised_transitions import GeneralisedFinish
++            return (not self.empty_transitions()
++                    and isinstance(model.get_top_transition(self.transitions), GeneralisedFinish))
+         return self.empty_word_queue() and self.has_one_constituent() and model.get_top_constituent(self.constituents).label in model.root_labels
+ 
+     def get_tree(self, model):
+diff --git a/stanza/models/constituency/transition_sequence.py b/stanza/models/constituency/transition_sequence.py
+--- a/stanza/models/constituency/transition_sequence.py
++++ b/stanza/models/constituency/transition_sequence.py
+@@ -1,13 +1,13 @@
+ """
+ Build a transition sequence from parse trees.
+ 
+-Supports multiple transition schemes - TOP_DOWN and variants, IN_ORDER
++Supports multiple transition schemes - TOP_DOWN and variants, IN_ORDER, BOTTOM_UP
+ """
+ 
+ import logging
+ 
+ from stanza.models.common import utils
+-from stanza.models.constituency.parse_transitions import Shift, CompoundUnary, OpenConstituent, CloseConstituent, TransitionScheme, Finalize
++from stanza.models.constituency.parse_transitions import Shift, CompoundUnary, OpenConstituent, CloseConstituent, TransitionScheme, Finalize, Reduce
+ from stanza.models.constituency.tree_reader import read_trees
+ from stanza.utils.get_tqdm import get_tqdm
+ 
+@@ -124,11 +124,42 @@
+ 
+     yield Finalize(tree.label)
+ 
++def yield_bottom_up_sequence(tree):
++    """Static postorder oracle with one Reduce(label, arity) per phrase.
++
++    Shift pushes a tagged preterminal, following Stanza's POS interface.
++    A root reduction completes the parse; State.finished replaces FINISH.
++    """
++    if tree.is_preterminal():
++        yield Shift()
++        return
++    if tree.is_leaf() or not tree.children:
++        raise ValueError("BOTTOM_UP requires a tree with POS-tagged terminals")
++    for child in tree.children:
++        yield from yield_bottom_up_sequence(child)
++    yield Reduce(tree.label, len(tree.children))
++
++
+ def build_sequence(tree, transition_scheme=TransitionScheme.TOP_DOWN_UNARY):
+     """
+     Turn a single tree into a list of transitions based on the TransitionScheme
+     """
+-    if transition_scheme is TransitionScheme.IN_ORDER:
++    if transition_scheme is TransitionScheme.CANONICAL_TOP_DOWN:
++        from stanza.models.constituency.canonical_top_down import yield_canonical_top_down_sequence, CanonicalFinish
++        return list(yield_canonical_top_down_sequence(tree)) + [CanonicalFinish()]
++    if transition_scheme is TransitionScheme.CANONICAL_BOTTOM_UP:
++        from stanza.models.constituency.canonical_bottom_up import yield_canonical_bottom_up_sequence, CanonicalBUFinish
++        return list(yield_canonical_bottom_up_sequence(tree)) + [CanonicalBUFinish()]
++    if transition_scheme is TransitionScheme.CANONICAL_IN_ORDER:
++        from stanza.models.constituency.canonical_in_order import yield_canonical_in_order_sequence, CanonicalIOFinish
++        return list(yield_canonical_in_order_sequence(tree)) + [CanonicalIOFinish()]
++    generalised = {TransitionScheme.GENERALISED_BOTTOM_UP: 'bu', TransitionScheme.GENERALISED_TOP_DOWN: 'td', TransitionScheme.GENERALISED_IN_ORDER: 'io'}
++    if transition_scheme in generalised:
++        from stanza.models.constituency.generalised_transitions import build_generalised_sequence
++        return build_generalised_sequence(tree, generalised[transition_scheme])
++    if transition_scheme is TransitionScheme.BOTTOM_UP:
++        return list(yield_bottom_up_sequence(tree))
++    elif transition_scheme is TransitionScheme.IN_ORDER:
+         return list(yield_in_order_sequence(tree))
+     elif (transition_scheme is TransitionScheme.IN_ORDER_COMPOUND or
+           transition_scheme is TransitionScheme.IN_ORDER_UNARY):
+diff --git a/stanza/models/constituency/utils.py b/stanza/models/constituency/utils.py
+--- a/stanza/models/constituency/utils.py
++++ b/stanza/models/constituency/utils.py
+@@ -203,6 +203,12 @@
+     Return a list of all open nodes in the given dataset.
+     Depending on the parameters, may be single or compound open transitions.
+     """
++    if transition_scheme in (TransitionScheme.CANONICAL_TOP_DOWN, TransitionScheme.CANONICAL_BOTTOM_UP, TransitionScheme.CANONICAL_IN_ORDER):
++        from stanza.models.constituency.canonical_top_down import canonical_labels
++        return [(label,) for label in canonical_labels(trees)]
++    if transition_scheme in (TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER):
++        from stanza.models.constituency.canonical_top_down import canonical_labels
++        return [()] + [(label,) for label in canonical_labels(trees)]
+     if transition_scheme is TransitionScheme.TOP_DOWN_COMPOUND:
+         return Tree.get_compound_constituents(trees)
+     elif transition_scheme is TransitionScheme.IN_ORDER_COMPOUND:

@@ -1,0 +1,5 @@
+# Install the external Stanza checkout separately (see README).
+torch>=2.6
+transformers==4.57.6
+sentencepiece
+nltk
