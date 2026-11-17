@@ -1,4 +1,4 @@
-# Dependency parsing through constituency transitions
+# Recasting dependency parsing as constituency parsing
 
 This repository runs canonical top-down (TD) and bottom-up (BU) parsers on dependencies recast as constituency trees. It includes data conversion, parser training, decoding, dependency recovery and evaluation, and T5 post-editing. Supply your own CoNLL-U splits and model resources.
 
