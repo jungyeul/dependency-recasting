@@ -1,6 +1,6 @@
 # Recasting dependency parsing as constituency parsing
 
-This repository runs canonical top-down (TD) and bottom-up (BU) parsers on dependencies recast as constituency trees. It includes data conversion, parser training, decoding, dependency recovery and evaluation, and T5 tree post-editing for UD, PTB, and CTB. Supply your own CoNLL-U splits and model resources.
+This repository runs canonical top-down (TD) and bottom-up (BU) parsers on dependencies recast as constituency trees. It includes data conversion, parser training, decoding, dependency recovery and evaluation, and T5 DEPREL post-editing with fixed structures for UD, PTB, and CTB. Supply your own CoNLL-U splits and model resources.
 
 ## Setup
 
@@ -29,7 +29,7 @@ Each invocation takes one treebank with separate train, dev, and test files in C
 python -m pipeline constrained --lang en --systems td --seeds 1111 \
   --train data/train.conllu --dev data/dev.conllu --test data/test.conllu --out runs/example
 
-# T5 tree post-editing with pooled TD and BU predictions from all three seeds
+# T5 DEPREL post-editing with pooled TD and BU predictions from all three seeds
 python -m pipeline postedit --lang en --systems td bu --seeds 1111 2222 3333 \
   --train data/train.conllu --dev data/dev.conllu --test data/test.conllu --out runs/example
 
@@ -38,7 +38,7 @@ python -m pipeline unconstrained --lang en --systems bu \
   --train data/train.conllu --dev data/dev.conllu --test data/test.conllu --out runs/example
 ```
 
-Use the same post-editing command for PTB with `--lang en`, or for CTB with `--lang zh-hans`, supplying the corresponding CoNLL-U splits. For one-seed UD experiments, pass `--seeds 1111`. Select only `td` or `bu` to train an editor from that system alone.
+For PTB, add `--editor-pos xpos --lang en`; for CTB, use `--editor-pos xpos --lang zh-hans`, supplying their CoNLL-U splits. UD editors use predicted UPOS by default. `--editor-pos` changes only the editor's leaves and is independent of the parser's `--pos` setting. For one-seed UD experiments, pass `--seeds 1111`. Select only `td` or `bu` to train an editor from that system alone.
 
 Run `python -m pipeline --help` for model and training options. Use `--prepare-only` to inspect the recast data without running Stanza. Models run sequentially. To restrict a run to physical GPU 2, set `CUDA_VISIBLE_DEVICES=2` and keep `--device cuda:0`; PyTorch numbers visible GPUs from zero.
 
@@ -48,49 +48,90 @@ Rerunning the same command reuses completed parser stages and resumes interrupte
 
 - **Constrained.** Apply PATH pseudo-projectivization where needed and recast dependencies as surface-order constituency trees. Train with static-oracle actions and use dependency constraints during greedy decoding. Recover dependency arcs from completed predictions and reverse PATH encoding where possible.
 - **Unconstrained.** Train on the same recast targets and decode with ordinary constituency transition legality. Run the deterministic `fix_illformed` rules before dependency recovery. The experiments call this step “manual fixing.” It runs automatically.
-- **Post-editing.** Split the training data in corpus order. Train an auxiliary constrained parser on the first half for each chosen system and seed, select on the original dev split, and decode the second half with beam width four. Pool all completed predictions to train one T5-base tree editor, with equal total weight for each system–seed group. Sources are predicted trees and targets are gold trees with the source POS sequence. Select the editor by mean dev LAS across the full-data parsers' beam-4 predictions, then evaluate their dev and test predictions.
+- **Post-editing.** Split the training data in corpus order. Train an auxiliary constrained parser on the first half for each chosen system and seed, select on the original dev split, and decode the second half with beam width four. Pool all completed predictions to train one T5-base tree editor, with equal total weight for each system–seed group. Sources are predicted trees. Targets keep the source structure and POS sequence and replace DEPREL labels only on correct-head arcs; wrong-head arcs retain their source labels. Select the editor by mean dev LAS across the full-data parsers' beam-4 predictions, then evaluate their dev and test predictions.
 
 Look in `full/<condition>/<system>/seed_<seed>/` for model weights, run logs, bracketed predictions, recovered CoNLL-U, and UAS/LAS. A summary reports all selected runs, the mean, and sample standard deviation for each system and split. For a single seed, the sample standard deviation is undefined. Constrained beam-4 outputs are under each run's `beam4/` directory. `postedit/auxiliary/` contains first-half parser runs and second-half predictions. Tree-editor datasets, weights, and scores are under `postedit/tree_editor/<systems>__<seeds>/`.
 
 The recovered CoNLL-U replaces basic HEAD and DEPREL and carries over the other input fields. Failed sentence indices are reported and missed sentences remain in the attachment-score denominator.
 
-## Tree post-editing
+## DEPREL post-editing
 
-Tree editing is the default for UD, PTB, and CTB; `--editor-format trees` selects it explicitly. Both sides contain only POS tags and matching opening and closing dependency labels. The lowercase `root` projection is the outer node. There are no words, position tokens, or uppercase `ROOT` wrapper in T5 inputs or targets.
+The paired-bracket label editor is the default for UD, PTB, and CTB; `--editor-format trees` selects it explicitly. Use UPOS for UD and XPOS for PTB/CTB. Both sides contain only POS tags and matching opening and closing dependency labels. The lowercase `root` projection is the outer node. There are no words, position tokens, or uppercase `ROOT` wrapper in T5 inputs or targets.
 
 For example, the source is
 
 ```text
-(root (compound (compound NNP )compound NNP )compound NNP )root
+(root (compound (compound PROPN )compound PROPN )compound PROPN )root
 ```
 
 and the target is
 
 ```text
-(root (compound (amod NNP )amod NNP )compound NNP )root
+(root (compound (amod PROPN )amod PROPN )compound PROPN )root
 ```
 
 Datasets and generated training pairs stay outside Git. Each line of a training JSONL file is one example with these fields:
 
 ```json
-{"group": "td/seed_1111", "sentence": 1, "source": "(root (compound (compound NNP )compound NNP )compound NNP )root", "target": "(root (compound (amod NNP )amod NNP )compound NNP )root", "pos": ["NNP", "NNP", "NNP"]}
+{"group": "td/seed_1111", "sentence": 1, "source": "(root (compound (compound PROPN )compound PROPN )compound PROPN )root", "target": "(root (compound (amod PROPN )amod PROPN )compound PROPN )root", "pos": ["PROPN", "PROPN", "PROPN"]}
 ```
 
 `group` identifies the parser and seed. `sentence` is the one-based index in the corresponding gold split; training examples refer to the held-out second half. `source` and `target` are whitespace-delimited tree strings, and `pos` is their shared, ordered POS sequence. The inline example documents the format; the repository contains no corpus files or generated training datasets.
 
-The target uses the gold dependency structure and relations while retaining the predicted tree's POS sequence. Every POS tag is copied exactly once in source order, including repeated tags. The model generates dependency brackets and copies POS tags through an ordered source pointer. Generation and copying scores share a softmax normalizer, following the prediction principle of [CopyNet](https://arxiv.org/abs/1603.06393), adapted to T5 and ordered POS copying. The preserved bibliography key is `gu-EtAl:2016:ACL`.
+The target retains the source's bracketing, child order, POS sequence, and dependency heads. A correct-head arc receives its gold DEPREL; an incorrect-head arc keeps its source label. The source root and PATH markers are fixed. All completed prediction pairs are kept. Every POS tag is copied exactly once in source order, including repeated tags. The model generates dependency brackets and copies POS tags through an ordered source pointer. Generation and copying scores share a softmax normalizer, following the prediction principle of [CopyNet](https://arxiv.org/abs/1603.06393), adapted to T5 and ordered POS copying. The preserved bibliography key is `gu-EtAl:2016:ACL`.
 
-Decoding enforces matching closing labels, a single lowercase `root`, one direct POS head per dependency projection, and the exact source POS sequence. Words are restored from the original predicted tree in surface order. Relation labels keep their treebank's spelling and case, including CTB labels such as `ADV` and `NMOD`. Editing can change both dependency heads and relations, so evaluation recomputes both UAS and LAS.
+Decoding fixes the positions of all opening brackets, POS tags, and closing brackets. At each opening, only the DEPREL can change; the closing label must match it. The single lowercase `root` and any PATH markers stay fixed, so deprojectivization cannot change heads. Words are restored from the original predicted tree in surface order. Relation labels keep their treebank's spelling and case, including CTB labels such as `ADV` and `NMOD`. Evaluation checks that every dependency head is unchanged and that UAS equals its initial value. Only LAS can change.
 
 Let the original training set have `N` sentences and its held-out second half have `H = ceil(N / 2)`. The pool has `H × number of systems × number of seeds` pairs before failed decodes are excluded. Thus TD plus BU gives approximately `N` pairs with one seed and `3N` with three seeds. For odd `N`, the latter is `3N + 3`. All completed predictions are retained, including those with incorrect heads. Failed predictions have no source tree and are excluded. The prepared metadata reports expected and actual counts; rows are not duplicated to fill gaps.
 
+UPOS is predicted by the existing Stanza POS tagger from sentence words only. The target copies those predicted tags; gold dev/test POS annotations are not supplied to T5. UPOS caches are saved under the editor's `upos/` directory. PTB/CTB keep the XPOS tags in their predicted trees. Label inventories come from training trees and source predictions, never gold dev/test targets.
+
 The default editor uses T5-base for at most 20 epochs, early stopping after three epochs without improved mean dev LAS, batch size 2, eight gradient-accumulation steps, learning rate `5e-5`, and editor seed 1111. Use `--editor-model`, `--editor-epochs`, and `--editor-seed` to override the exposed settings. The editor seed is separate from the parser seeds.
 
-To prepare pairs directly from existing beam outputs, run `python -m pipeline.ud_tree_editor --help` and supply its paths with `--prepare-only`. Despite the module name, it supports UD, PTB, and CTB. Add `--corpus <name>` for the server layout `<beam>/<corpus>/<system>_constrained/seed_<seed>/`; omit it for the repository workflow's layout.
+To prepare pairs directly from existing beam outputs, run `python -m pipeline.ud_tree_editor --help` and supply its paths with `--prepare-only`. For UD, pass `--pos upos --lang <language>`; for PTB/CTB, use `--pos xpos`. Despite the module name, it supports UD, PTB, and CTB. Add `--corpus <name>` for the server layout `<beam>/<corpus>/<system>_constrained/seed_<seed>/`; omit it for the repository workflow's layout.
 
 Prepared `train.jsonl`, `dev.jsonl`, and `test.jsonl` files contain the exact source and target strings. `PREPARED.json` records the format, per-run counts, and missing predictions. `STARTED.json` records the training configuration and software versions. `history.json` records loss and dev scores by epoch. `COMPLETE.json` reports the selected epoch and individual and aggregate before/after scores; `final/` contains edited trees and CoNLL-U predictions.
 
-The previous relation-only editor is available explicitly through `--editor-format relations`. Its targets and training filters differ from the tree editor described above.
+The previous query/KEEP editor is available explicitly through `--editor-format relations`. Its targets and training filters differ from the tree editor described above.
+
+## Generic UD editor
+
+Prepare the language-specific UPOS datasets first. A manifest lists their editor directories; the nine-treebank experiment uses English EWT, Finnish TDT, Ancient Greek Perseus, French GSD, Hebrew HTB, Russian GSD, Tamil TTB, Uyghur UDT, and Wolof WTB.
+
+```json
+{
+  "datasets": [
+    {"corpus": "en_ewt", "editor": "runs/en_ewt/postedit/tree_editor/td_bu__1111"},
+    {"corpus": "fi_tdt", "editor": "runs/fi_tdt/postedit/tree_editor/td_bu__1111"},
+    {"corpus": "grc_perseus", "editor": "runs/grc_perseus/postedit/tree_editor/td_bu__1111"},
+    {"corpus": "fr_gsd", "editor": "runs/fr_gsd/postedit/tree_editor/td_bu__1111"},
+    {"corpus": "he_htb", "editor": "runs/he_htb/postedit/tree_editor/td_bu__1111"},
+    {"corpus": "ru_gsd", "editor": "runs/ru_gsd/postedit/tree_editor/td_bu__1111"},
+    {"corpus": "ta_ttb", "editor": "runs/ta_ttb/postedit/tree_editor/td_bu__1111"},
+    {"corpus": "ug_udt", "editor": "runs/ug_udt/postedit/tree_editor/td_bu__1111"},
+    {"corpus": "wo_wtb", "editor": "runs/wo_wtb/postedit/tree_editor/td_bu__1111"}
+  ]
+}
+```
+
+Save the manifest locally, for example as `ud-editors.json`, then run
+
+```sh
+CUDA_VISIBLE_DEVICES=2 python -m pipeline.generic_tree_editor \
+  --datasets ud-editors.json --output runs/generic_upos/editor \
+  --systems td bu --seeds 1111 --device cuda:0
+```
+
+The generic editor merges all training pairs into one `train.jsonl` and uses equal loss weight per language and parser group. It receives the same UPOS and dependency-bracket inputs as the individual editors, with no language ID added to the model input. It uses one shared T5-base model and selects an epoch by equally weighted mean dev LAS across treebanks and parsers. Dev and test data retain their original splits.
+
+The generic `COMPLETE.json` reports each treebank and macro averages. `comparison.json` and `comparison.tsv` compare initial, language-specific, and generic test LAS on the same parser predictions. UAS stays fixed. Missing language-specific results are marked pending. Refresh the comparison after those editors finish with
+
+```sh
+python -m pipeline.generic_tree_editor --datasets ud-editors.json \
+  --output runs/generic_upos/editor --compare-only
+```
+
+Use `--prepare-only` to inspect the merged UPOS pairs before training. Dataset files, generated pairs, and weights stay outside Git.
 
 ## Checks
 
@@ -100,7 +141,7 @@ With the patched Stanza checkout and requirements installed, run
 python -m unittest discover -s tests -v
 ```
 
-The checks cover the UD, PTB, and CTB formats, word restoration, retention of predictions with incorrect heads, pooling across systems and seeds, and T5 copying, gradients, and model saving. The neural check creates a tiny local model and needs no downloaded T5 checkpoint.
+The checks cover UD/Penn POS handling, fixed bracketing, unchanged heads including PATH recovery, word restoration, retention of wrong-head predictions, pooling, training-only vocabularies, and T5 copying, gradients, and model saving. The neural check creates a tiny local model and needs no downloaded T5 checkpoint.
 
 ## Third-party code
 

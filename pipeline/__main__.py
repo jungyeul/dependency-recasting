@@ -49,6 +49,9 @@ def arguments():
     parser.add_argument('--learning-rate', type=float, default=0.001)
     parser.add_argument('--editor-format', choices=('trees', 'relations'), default='trees',
                         help='Tree editor with exact POS copying (default); relations selects the legacy editor')
+    parser.add_argument('--editor-pos', choices=('upos', 'xpos'), default='upos',
+                        help='Editor POS: UPOS for UD (default); choose XPOS for PTB/CTB')
+    parser.add_argument('--wrong-head-labels', choices=('keep', 'gold'), default='keep')
     parser.add_argument('--editor-model', default='t5-base')
     parser.add_argument('--editor-epochs', type=int, default=20)
     parser.add_argument('--editor-seed', type=int, default=1111)
@@ -293,7 +296,9 @@ def execute(args):
                        '--heldout-trees', auxiliary / 'data/test.mrg',
                        '--dev-trees', full / 'data/dev.mrg', '--test-trees', full / 'data/test.mrg',
                        '--systems', *args.systems, '--seeds', *args.seeds, '--device', args.device,
-                       '--model', args.editor_model, '--epochs', args.editor_epochs, '--seed', args.editor_seed]
+                       '--model', args.editor_model, '--epochs', args.editor_epochs, '--seed', args.editor_seed,
+                       '--pos', args.editor_pos, '--lang', args.lang, '--resources', args.resources,
+                       '--retag-package', args.retag_package, '--wrong-head-labels', args.wrong_head_labels]
         check_config(editor / 'config.json', {'command': list(map(str, command))})
         if not (editor / 'COMPLETE.json').is_file():
             stage(command, editor / 'editor.log', args)

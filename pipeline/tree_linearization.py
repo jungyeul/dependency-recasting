@@ -1,7 +1,10 @@
 """Dependency-label brackets with an ordered, immutable POS yield."""
-from .data import Node, preterminals
+from urllib.parse import unquote
 
-FORMAT = 'deprel-brackets-pos-copy-v1'
+from .data import Node, preterminals, read_tree, label_atom
+from .path import UP_ARROW, DOWN_ARROW, strip_path_markers
+
+FORMAT = 'deprel-only-pos-copy-v2'
 
 
 def body(tree):
@@ -47,6 +50,12 @@ def pos_yield(tokens):
 
 def restore(tokens, predicted_tree):
     """Restore words from the predicted tree in their original surface order."""
+    source = linearize(predicted_tree)
+    if skeleton(tokens) != skeleton(source):
+        raise ValueError('An edited tree must preserve source bracketing and POS positions')
+    for original, edited in zip(source, tokens, strict=True):
+        if original.startswith('(') and relation_parts(original[1:])[1] != relation_parts(edited[1:])[1]:
+            raise ValueError('An edited tree must preserve source PATH markers')
     points = list(preterminals(body(predicted_tree)))
     if pos_yield(tokens) != [node.label for node in points]:
         raise ValueError('An edited tree must copy every source POS tag once, in order')
@@ -80,47 +89,94 @@ def restore(tokens, predicted_tree):
     # both T5 source and target strings.
     return Node('ROOT', [result])
 
+def relation_parts(label):
+    decoded = unquote(label)
+    return strip_path_markers(decoded), ''.join(c for c in decoded if c in (UP_ARROW, DOWN_ARROW))
+
+
+def skeleton(tokens):
+    return ['(' if t.startswith('(') else ')' if t.startswith(')') else t for t in tokens]
+
+
+def projection_nodes(tree):
+    """Map each surface word to its incoming dependency projection."""
+    nodes = {}
+    def visit(node):
+        for child in node.children:
+            if child.preterminal():
+                nodes[len(nodes) + 1] = node
+            else:
+                visit(child)
+    visit(body(tree))
+    return nodes
+
+
+def relabel(tree, labels):
+    """Change base dependency labels and retain source PATH decorations."""
+    result = read_tree(str(tree))
+    nodes = projection_nodes(result)
+    if set(nodes) != set(labels):
+        raise ValueError('One dependency label is required for every source word')
+    for index, node in nodes.items():
+        old_base, markers = relation_parts(node.label)
+        base = labels[index]
+        if old_base == 'root':
+            if base != 'root':
+                raise ValueError('The source root label must stay fixed')
+        elif base == 'root':
+            raise ValueError('A non-root source projection cannot become root')
+        node.label = label_atom(base) + markers
+    return result
+
 
 class TreeGrammar:
-    """Generate labeled brackets and copy the next source POS exactly once."""
-
-    def __init__(self, relations, pos):
+    """Keep source brackets, POS, root placement, and PATH markers fixed."""
+    def __init__(self, relations, source):
         self.relations = tuple(relations)
-        self.pos = tuple(pos)
+        self.source = tuple(source)
+        self.pos = tuple(pos_yield(source))
         self.stack = []
-        self.opened = 0
-        self.copied = 0
+        self.position = self.copied = 0
         self.complete = False
+        if not self.pos or self.source[0] != '(root' or self.source[-1] != ')root':
+            raise ValueError('The source must have one outer root projection')
+        if len(self.source) != 3 * len(self.pos):
+            raise ValueError('The source needs one dependency projection per POS tag')
 
     def allowed(self):
         if self.complete:
             return ['</s>']
-        if not self.stack:
-            return ['(root']
-        choices = []
-        if self.opened < len(self.pos):
-            choices.extend('(' + label for label in self.relations if label != 'root')
-        label, has_pos = self.stack[-1]
-        if not has_pos:
-            choices.append('<copy-pos>')
-        elif len(self.stack) > 1 or self.copied == len(self.pos):
-            choices.append(')' + label)
-        return choices
+        expected = self.source[self.position]
+        if expected.startswith('('):
+            if self.position == 0:
+                return ['(root']
+            markers = relation_parts(expected[1:])[1]
+            choices = ['(' + label for label in self.relations
+                       if relation_parts(label)[0] != 'root' and relation_parts(label)[1] == markers]
+            if not choices:
+                raise ValueError('No relation preserves this source PATH marker pattern')
+            return choices
+        if expected.startswith(')'):
+            return [')' + self.stack[-1]]
+        return ['<copy-pos>']
 
     def advance(self, action):
         if action not in self.allowed():
-            raise ValueError(f'Illegal tree action {action}')
+            raise ValueError(f'Illegal label-only tree action {action}')
         if action == '</s>':
             return action
+        expected = self.source[self.position]
         if action == '<copy-pos>':
-            token = self.pos[self.copied]
+            token = expected
             self.copied += 1
-            self.stack[-1][1] = True
-            return token
-        if action.startswith('('):
-            self.stack.append([action[1:], False])
-            self.opened += 1
+        elif action.startswith('('):
+            self.stack.append(action[1:])
+            token = action
         else:
             self.stack.pop()
-            self.complete = not self.stack
-        return action
+            token = action
+        self.position += 1
+        self.complete = self.position == len(self.source)
+        if self.complete and (self.stack or self.copied != len(self.pos)):
+            raise ValueError('Source bracket or POS sequence was not preserved')
+        return token

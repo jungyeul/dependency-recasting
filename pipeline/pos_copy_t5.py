@@ -59,7 +59,7 @@ class POSCopyT5(nn.Module):
             lengths = torch.tensor([len(r['pos']) for r in batch], device=device)
             for i, row in enumerate(batch):
                 positions[i, :len(row['pos'])] = torch.tensor(row['copy_positions'], device=device)
-            grammars = [TreeGrammar(self.relations, r['pos']) for r in batch]
+            grammars = [TreeGrammar(self.relations, r['source']) for r in batch]
             trees = [[] for _ in batch]
             done = [False] * len(batch)
             decoder_ids = torch.full((len(batch), 1), self.tokenizer.pad_token_id,
@@ -99,13 +99,16 @@ class POSCopyT5(nn.Module):
         folder.mkdir(parents=True, exist_ok=True)
         self.backbone.save_pretrained(folder / 't5', safe_serialization=True)
         torch.save(self.copy_projection.state_dict(), folder / 'copy_projection.pt')
-        (folder / 'copy.json').write_text(json.dumps({'relations': self.relations}, indent=2) + '\n')
+        (folder / 'copy.json').write_text(json.dumps({'relations': self.relations, 'structure': 'fixed-source-brackets-path'}, indent=2) + '\n')
 
     @classmethod
     def load(cls, folder, tokenizer):
         from transformers import T5ForConditionalGeneration
         folder = Path(folder)
-        relations = json.loads((folder / 'copy.json').read_text())['relations']
+        metadata = json.loads((folder / 'copy.json').read_text())
+        if metadata.get('structure') != 'fixed-source-brackets-path':
+            raise ValueError('This checkpoint was not trained as a label-only editor')
+        relations = metadata['relations']
         model = cls(T5ForConditionalGeneration.from_pretrained(folder / 't5', local_files_only=True),
                     tokenizer, relations)
         model.copy_projection.load_state_dict(torch.load(folder / 'copy_projection.pt', map_location='cpu',

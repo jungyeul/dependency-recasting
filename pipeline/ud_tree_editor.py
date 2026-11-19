@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import random
 import statistics
@@ -12,7 +13,9 @@ from .common import SEEDS, check_config, describe, read_json, sha256, write_json
 from .constraints import recover_without_fixing
 from .data import attachment_scores, preterminals, read_tree
 from .path import conllu_blocks, parse_conllu, rewrite_block
-from .tree_linearization import FORMAT, linearize, pos_yield, restore
+from .tree_linearization import FORMAT, linearize, pos_yield, restore, relabel, relation_parts, skeleton
+from .pos_tags import UPOS, PredictedUPOS, replace_pos
+from .data import label_atom
 
 
 def emit(**record):
@@ -24,12 +27,15 @@ def tree_lines(path):
         return [read_tree(line) for line in stream if line.strip()]
 
 
-def load_split(beam, corpus, split, gold_file, tree_file, systems, seeds):
+def load_split(beam, corpus, split, gold_file, tree_file, systems, seeds, pos_sequences=None,
+               wrong_head_labels='keep'):
     gold = list(conllu_blocks(gold_file))
     templates = parse_conllu(gold_file.read_text(encoding='utf-8'))
     trees = tree_lines(tree_file)
     if not (len(gold) == len(templates) == len(trees)):
         raise ValueError(f'{split}: mismatched gold CoNLL-U and tree files')
+    if pos_sequences is not None and len(pos_sequences) != len(trees):
+        raise ValueError('UPOS cache and source sentence counts differ')
     groups = {}
     for system in systems:
         for seed in seeds:
@@ -49,22 +55,31 @@ def load_split(beam, corpus, split, gold_file, tree_file, systems, seeds):
                     if prediction['tree'] is None:
                         continue
                     tree = read_tree(prediction['tree'])
+                    if pos_sequences is not None:
+                        replace_pos(tree, pos_sequences[index - 1])
                     initial, *_ = recover_without_fixing(tree, template)
                     source = linearize(tree)
                     tags = pos_yield(source)
-                    target = linearize(gold_tree, pos=tags)
+                    labels = dict(initial.deprels)
+                    for token in template.tokens:
+                        if initial.heads[token.idx] == 0 or token.deprel == 'root':
+                            continue
+                        if wrong_head_labels == 'gold' or initial.heads[token.idx] == token.head:
+                            labels[token.idx] = token.deprel
+                    target = linearize(relabel(tree, labels))
+                    if skeleton(source) != skeleton(target):
+                        raise ValueError('A label-only target changed source bracketing')
                     if [p.children[0] for p in preterminals(tree)] != [p.children[0] for p in preterminals(gold_tree)]:
                         raise ValueError(f'{directory}: predicted and reference words differ at sentence {index}')
                     if pos_yield(target) != tags:
                         raise ValueError('Source and target POS sequences differ')
                     # Round-trip every pair through the same decoder used at evaluation.
                     restored = restore(target, tree)
-                    reference, *_ = recover_without_fixing(gold_tree, template)
                     recovered, *_ = recover_without_fixing(restored, template)
-                    if recovered.heads != reference.heads or recovered.deprels != reference.deprels:
-                        raise ValueError('Gold tree linearization changed dependency annotations')
+                    if recovered.heads != initial.heads or recovered.deprels != labels:
+                        raise ValueError('A label-only target changed heads or its intended relations')
                     rows.append(dict(index=index, source=source, target=target, pos=tags,
-                                     predicted_tree=prediction['tree'], heads=initial.heads,
+                                     predicted_tree=str(tree), heads=initial.heads,
                                      relations=initial.deprels))
             metrics = read_json(directory / f'{split}.metrics.json')
             if len(rows) != metrics['completed_sentences']:
@@ -73,14 +88,14 @@ def load_split(beam, corpus, split, gold_file, tree_file, systems, seeds):
     return dict(groups=groups, gold=gold, templates=templates, total=sum(t.n for t in templates))
 
 
-def vocabulary(train_tree_file, datasets):
+def vocabulary(train_tree_file, datasets, pos='xpos'):
     relations = {'root'}
-    tags = set()
+    tags = set(UPOS) if pos == 'upos' else set()
     for tree in tree_lines(train_tree_file):
         for token in linearize(tree):
             if token.startswith('('):
                 relations.add(token[1:])
-            elif not token.startswith(')'):
+            elif not token.startswith(')') and pos == 'xpos':
                 tags.add(token)
     for data in datasets:
         for rows, _ in data['groups'].values():
@@ -89,30 +104,38 @@ def vocabulary(train_tree_file, datasets):
                 for token in row['source']:
                     if token.startswith('('):
                         relations.add(token[1:])
+    parts = [relation_parts(label) for label in relations]
+    bases, markers = {base for base, _ in parts}, {mark for _, mark in parts}
+    relations.update(label_atom(base) + mark for base in bases if base != 'root' for mark in markers)
+    if pos == 'upos' and not tags <= UPOS:
+        raise ValueError('An UPOS editor vocabulary contains XPOS tags')
     return sorted(relations), sorted(tags)
 
 
-def prepare_files(output, datasets, relations, tags):
+def prepare_files(output, datasets, relations, tags, pos='xpos', wrong_head_labels='keep'):
     for split, data in datasets.items():
         target = output / f'{split}.jsonl'
         temporary = target.with_suffix('.tmp')
         with temporary.open('w', encoding='utf-8') as stream:
             for group, (rows, _) in data['groups'].items():
                 for row in rows:
-                    record = dict(group=group, sentence=row['index'], source=' '.join(row['source']),
+                    record = dict(group=group, sentence=row.get('local_index', row['index']), source=' '.join(row['source']),
                                   target=' '.join(row['target']), pos=row['pos'])
                     stream.write(json.dumps(record, ensure_ascii=False) + '\n')
         temporary.replace(target)
     write_json(output / 'PREPARED.json', dict(format=FORMAT, relations=relations, pos_tags=tags,
+        pos_type=pos, editing='DEPREL only; source brackets, POS, root placement, and PATH markers fixed',
+        wrong_head_labels=wrong_head_labels,
         counts={split: {name: len(rows) for name, (rows, _) in data['groups'].items()}
                 for split, data in datasets.items()},
-        coverage={split: dict(expected_pairs=len(data['gold']) * len(data['groups']),
+        coverage={split: dict(expected_pairs=sum(data.get('group_sentences', {}).get(name, len(data['gold']))
+                                                 for name in data['groups']),
                               prepared_pairs=sum(len(rows) for rows, _ in data['groups'].values()),
-                              missing_predictions=sum(len(data['gold']) - len(rows)
-                                                      for rows, _ in data['groups'].values()))
+                              missing_predictions=sum(data.get('group_sentences', {}).get(name, len(data['gold'])) - len(rows)
+                                                      for name, (rows, _) in data['groups'].items()))
                   for split, data in datasets.items()},
         source='predicted paired-label dependency tree with bare POS tags',
-        target='gold dependency tree with the source POS sequence',
+        target='source tree structure with supervised DEPREL substitutions',
         word_restoration='original predicted-tree words in left-to-right order',
         copying='ordered source POS pointers with joint T5 generation/copy scoring'))
 
@@ -171,20 +194,24 @@ def evaluate(model, data, device, batch_size, output=None):
             template = data['templates'][row['index'] - 1]
             tree = restore(generated[index], read_tree(row['predicted_tree']))
             recovered, *_ = recover_without_fixing(tree, template)
+            if recovered.heads != row['heads']:
+                raise ValueError('Label-only post-editing changed a dependency head')
             block = data['gold'][row['index'] - 1]
             refs.append(block)
             predicted.append(rewrite_block(block, recovered.heads, recovered.deprels))
             counts['head_changes'] += sum(recovered.heads[i] != h for i, h in row['heads'].items())
             counts['relation_changes'] += sum(recovered.deprels[i] != label for i, label in row['relations'].items())
             counts['tree_copies'] += generated[index] == row['source']
-            serialized.append(dict(sentence=row['index'], tree=str(tree), linearized=' '.join(generated[index])))
-        coverage = sum(len(r['pos']) for r in rows) / data['total']
+            serialized.append(dict(sentence=row.get('local_index', row['index']), tree=str(tree), linearized=' '.join(generated[index])))
+        coverage = sum(len(r['pos']) for r in rows) / data.get('group_totals', {}).get(name, data['total'])
         scores = attachment_scores(refs, predicted) if rows else dict(uas=0.0, las=0.0)
         report = dict(uas_before=baseline['uas'], las_before=baseline['las'],
                       uas_after=scores['uas'] * coverage, las_after=scores['las'] * coverage,
-                      completed=len(rows), sentences=len(data['gold']), **counts)
+                      completed=len(rows), sentences=data.get('group_sentences', {}).get(name, len(data['gold'])), **counts)
         report.update(delta_uas_pp=report['uas_after'] - report['uas_before'],
                       delta_las_pp=report['las_after'] - report['las_before'])
+        if abs(report['delta_uas_pp']) > 1e-6 or counts['head_changes']:
+            raise ValueError('Label-only evaluation changed UAS or dependency heads')
         reports[name] = report
         if output is not None:
             folder = output / name
@@ -201,54 +228,9 @@ def aggregate(reports, systems, seeds):
             for system in systems}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('heldout-beam', 'full-beam', 'train-trees', 'heldout-trees', 'dev-trees', 'test-trees',
-                 'heldout-gold', 'dev-gold', 'test-gold', 'output'):
-        parser.add_argument('--' + name, type=Path, required=True)
-    parser.add_argument('--corpus', help='Dataset directory in the server beam output layout')
-    parser.add_argument('--systems', nargs='+', choices=('td', 'bu'), default=['td', 'bu'])
-    parser.add_argument('--seeds', nargs='+', type=int, default=list(SEEDS))
-    parser.add_argument('--model', default='t5-base')
-    parser.add_argument('--device', default='cuda:0')
-    parser.add_argument('--epochs', type=int, default=20)
-    parser.add_argument('--patience', type=int, default=3)
-    parser.add_argument('--batch-size', type=int, default=2)
-    parser.add_argument('--grad-accum', type=int, default=8)
-    parser.add_argument('--learning-rate', type=float, default=5e-5)
-    parser.add_argument('--seed', type=int, default=1111)
-    parser.add_argument('--prepare-only', action='store_true')
-    args = parser.parse_args()
-    if args.corpus and (Path(args.corpus).name != args.corpus or args.corpus in ('.', '..')):
-        parser.error('--corpus must be one directory name')
-    if len(set(args.systems)) != len(args.systems) or len(set(args.seeds)) != len(args.seeds):
-        parser.error('Systems and seeds must be distinct')
-    if min(args.epochs, args.patience, args.batch_size, args.grad_accum) <= 0 or args.learning_rate <= 0:
-        parser.error('Training settings must be positive')
-    args.output.mkdir(parents=True, exist_ok=True)
-    configuration = {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()
-                     if key != 'prepare_only'}
-    configuration.update(format=FORMAT, inputs={str(p): sha256(p) for p in
-        (args.train_trees, args.heldout_trees, args.dev_trees, args.test_trees,
-         args.heldout_gold, args.dev_gold, args.test_gold)})
-    check_config(args.output / 'tree-config.json', configuration)
-    if (args.output / 'COMPLETE.json').is_file():
-        return
-    datasets = {}
-    for split in ('train', 'dev', 'test'):
-        heldout = split == 'train'
-        datasets[split] = load_split(args.heldout_beam if heldout else args.full_beam, args.corpus,
-            'test' if heldout else split, args.heldout_gold if heldout else getattr(args, split + '_gold'),
-            args.heldout_trees if heldout else getattr(args, split + '_trees'), args.systems, args.seeds)
-    relations, tags = vocabulary(args.train_trees, datasets.values())
-    prepare_files(args.output, datasets, relations, tags)
-    emit(event='prepared_tree_pairs', format=FORMAT,
-         examples={s: sum(len(r) for r, _ in d['groups'].values()) for s, d in datasets.items()})
-    if args.prepare_only:
-        return
+def train_editor(args, configuration, datasets, relations, tags, summary=None):
     if (args.output / 'STARTED.json').is_file():
         raise ValueError('An editor run already started. Preserve its artifacts before restarting.')
-
     from functools import partial
     import platform
     import numpy as np
@@ -332,13 +314,77 @@ def main():
     if device.type == 'cuda':
         torch.cuda.empty_cache()
     model = POSCopyT5.load(args.output / 'best_model', tokenizer).to(device)
-    final = dict(format=FORMAT, best_epoch=best_epoch, epochs_completed=len(history))
+    final = dict(format=FORMAT, pos_type=args.pos, editing='DEPREL only', best_epoch=best_epoch, epochs_completed=len(history))
     for split in ('dev', 'test'):
         scores = evaluate(model, datasets[split], device, args.batch_size, args.output / 'final' / split)
-        final[split] = dict(runs=scores, summary=aggregate(scores, args.systems, args.seeds))
+        final[split] = dict(runs=scores, summary=summary(scores) if summary else aggregate(scores, args.systems, args.seeds))
     write_json(args.output / 'COMPLETE.json', final)
     emit(event='complete', best_epoch=best_epoch)
 
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('heldout-beam', 'full-beam', 'train-trees', 'heldout-trees', 'dev-trees', 'test-trees',
+                 'heldout-gold', 'dev-gold', 'test-gold', 'output'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--corpus', help='Dataset directory in the server beam output layout')
+    parser.add_argument('--systems', nargs='+', choices=('td', 'bu'), default=['td', 'bu'])
+    parser.add_argument('--seeds', nargs='+', type=int, default=list(SEEDS))
+    parser.add_argument('--pos', choices=('xpos', 'upos'), default='xpos')
+    parser.add_argument('--lang', help='Stanza language code, required for predicted UPOS')
+    parser.add_argument('--resources', type=Path, default=Path(os.environ.get('STANZA_RESOURCES_DIR', Path.home() / 'stanza_resources')))
+    parser.add_argument('--retag-package', default='default')
+    parser.add_argument('--wrong-head-labels', choices=('keep', 'gold'), default='keep')
+    parser.add_argument('--model', default='t5-base')
+    parser.add_argument('--device', default='cuda:0')
+    parser.add_argument('--epochs', type=int, default=20)
+    parser.add_argument('--patience', type=int, default=3)
+    parser.add_argument('--batch-size', type=int, default=2)
+    parser.add_argument('--grad-accum', type=int, default=8)
+    parser.add_argument('--learning-rate', type=float, default=5e-5)
+    parser.add_argument('--seed', type=int, default=1111)
+    parser.add_argument('--prepare-only', action='store_true')
+    args = parser.parse_args()
+    if args.corpus and (Path(args.corpus).name != args.corpus or args.corpus in ('.', '..')):
+        parser.error('--corpus must be one directory name')
+    if len(set(args.systems)) != len(args.systems) or len(set(args.seeds)) != len(args.seeds):
+        parser.error('Systems and seeds must be distinct')
+    if min(args.epochs, args.patience, args.batch_size, args.grad_accum) <= 0 or args.learning_rate <= 0:
+        parser.error('Training settings must be positive')
+    if args.pos == 'upos' and not args.lang:
+        parser.error('--lang is required when --pos upos is selected')
+    args.output.mkdir(parents=True, exist_ok=True)
+    configuration = {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()
+                     if key != 'prepare_only'}
+    configuration.update(format=FORMAT, inputs={str(p): sha256(p) for p in
+        (args.train_trees, args.heldout_trees, args.dev_trees, args.test_trees,
+         args.heldout_gold, args.dev_gold, args.test_gold)})
+    check_config(args.output / 'tree-config.json', configuration)
+    if (args.output / 'COMPLETE.json').is_file():
+        return
+    datasets = {}
+    tagger = PredictedUPOS(args.lang, args.resources, args.retag_package, args.device) if args.pos == 'upos' else None
+    try:
+        for split in ('train', 'dev', 'test'):
+            heldout = split == 'train'
+            tree_file = args.heldout_trees if heldout else getattr(args, split + '_trees')
+            sequences = tagger.tags(tree_file, args.output / 'upos' / (split + '.json')) if tagger else None
+            datasets[split] = load_split(args.heldout_beam if heldout else args.full_beam, args.corpus,
+                'test' if heldout else split, args.heldout_gold if heldout else getattr(args, split + '_gold'),
+                tree_file, args.systems, args.seeds, sequences, args.wrong_head_labels)
+    finally:
+        if tagger:
+            tagger.close()
+    relations, tags = vocabulary(args.train_trees, datasets.values(), args.pos)
+    prepare_files(args.output, datasets, relations, tags, args.pos, args.wrong_head_labels)
+    emit(event='prepared_tree_pairs', format=FORMAT, pos_type=args.pos,
+         examples={s: sum(len(r) for r, _ in d['groups'].values()) for s, d in datasets.items()})
+    if args.prepare_only:
+        return
+    if (args.output / 'STARTED.json').is_file():
+        raise ValueError('An editor run already started. Preserve its artifacts before restarting.')
+
+    train_editor(args, configuration, datasets, relations, tags)
 
 if __name__ == '__main__':
     main()
