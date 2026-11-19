@@ -47,6 +47,8 @@ def arguments():
     parser.add_argument('--eval-batch-size', type=int, default=32)
     parser.add_argument('--hidden-size', type=int, default=256)
     parser.add_argument('--learning-rate', type=float, default=0.001)
+    parser.add_argument('--editor-format', choices=('trees', 'relations'), default='trees',
+                        help='Tree editor with exact POS copying (default); relations selects the legacy editor')
     parser.add_argument('--editor-model', default='t5-base')
     parser.add_argument('--editor-epochs', type=int, default=20)
     parser.add_argument('--editor-seed', type=int, default=1111)
@@ -275,13 +277,23 @@ def execute(args):
     write_json(report, {'runs': runs, 'summary': summarize(runs, args.systems, args.seeds)})
     print(f'Parser scores: {report}', flush=True)
     if postedit:
-        editor = args.out / 'postedit' / selection
+        editor = (args.out / 'postedit' / 'tree_editor' / selection if args.editor_format == 'trees'
+                  else args.out / 'postedit' / selection)
         write_json(editor / 'beam4.json', {'runs': beams, 'summary': summarize(beams, args.systems, args.seeds)})
         command = ['-m', 'pipeline.editor', '--train-gold', args.train, '--heldout-gold', half['test'],
                    '--dev-gold', args.dev, '--test-gold', args.test, '--output', editor,
                    '--full-beam', full / condition, '--heldout-beam', auxiliary / condition,
                    '--systems', *args.systems, '--seeds', *args.seeds, '--device', args.device,
                    '--model', args.editor_model, '--epochs', args.editor_epochs, '--seed', args.editor_seed]
+        if args.editor_format == 'trees':
+            command = ['-m', 'pipeline.ud_tree_editor', '--heldout-gold', half['test'],
+                       '--dev-gold', args.dev, '--test-gold', args.test, '--output', editor,
+                       '--full-beam', full / condition, '--heldout-beam', auxiliary / condition,
+                       '--train-trees', full / 'data/train.mrg',
+                       '--heldout-trees', auxiliary / 'data/test.mrg',
+                       '--dev-trees', full / 'data/dev.mrg', '--test-trees', full / 'data/test.mrg',
+                       '--systems', *args.systems, '--seeds', *args.seeds, '--device', args.device,
+                       '--model', args.editor_model, '--epochs', args.editor_epochs, '--seed', args.editor_seed]
         check_config(editor / 'config.json', {'command': list(map(str, command))})
         if not (editor / 'COMPLETE.json').is_file():
             stage(command, editor / 'editor.log', args)

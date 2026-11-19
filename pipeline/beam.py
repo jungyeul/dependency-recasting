@@ -123,7 +123,7 @@ def main():
             for index, tree in enumerate(lines, 1):
                 stream.write(json.dumps({'sentence': index, 'tree': tree}, ensure_ascii=False) + '\n')
         scores[split] = result
-    write_json(args.output / 'run.json', {'checkpoint_condition': 'constrained', 'beam_width': 4,
+    write_json(args.output / 'run.json', {'status': 'complete', 'checkpoint_condition': 'constrained', 'beam_width': 4,
                                           'pos_condition': 'predicted' if tagger else 'gold', 'results': scores})
 
 
