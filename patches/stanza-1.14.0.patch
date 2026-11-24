@@ -1,7 +1,8 @@
 diff --git a/stanza/models/constituency/base_model.py b/stanza/models/constituency/base_model.py
+index 98e13723..0e6ff2be 100644
 --- a/stanza/models/constituency/base_model.py
 +++ b/stanza/models/constituency/base_model.py
-@@ -25,9 +25,13 @@
+@@ -25,9 +25,13 @@ import torch
  
  from stanza.models.common import utils
  from stanza.models.constituency import transition_sequence
@@ -16,7 +17,7 @@ diff --git a/stanza/models/constituency/base_model.py b/stanza/models/constituen
  from stanza.models.constituency.tree_stack import TreeStack
  from stanza.server.parser_eval import ParseResult, ScoredTree
  
-@@ -56,7 +60,9 @@
+@@ -56,7 +60,9 @@ class BaseModel(ABC):
          self.transition_scheme = transition_scheme
          self.is_top_down = (self.transition_scheme is TransitionScheme.TOP_DOWN or
                              self.transition_scheme is TransitionScheme.TOP_DOWN_UNARY or
@@ -27,7 +28,7 @@ diff --git a/stanza/models/constituency/base_model.py b/stanza/models/constituen
  
      @abstractmethod
      def initial_word_queues(self, tagged_word_lists):
-@@ -271,6 +277,7 @@
+@@ -271,6 +277,7 @@ class BaseModel(ABC):
          # used to track which indices we are currently parsing
          # since the parses get finished at different times, this will let us unsort after
          batch_indices = list(range(len(state_batch)))
@@ -35,7 +36,7 @@ diff --git a/stanza/models/constituency/base_model.py b/stanza/models/constituen
          horizon_iterator = iter([])
  
          if keep_constituents:
-@@ -284,7 +291,7 @@
+@@ -284,7 +291,7 @@ class BaseModel(ABC):
  
              if keep_constituents:
                  for t_idx, transition in enumerate(transitions):
@@ -44,7 +45,7 @@ diff --git a/stanza/models/constituency/base_model.py b/stanza/models/constituen
                          # constituents is a TreeStack with information on how to build the next state of the LSTM or attn
                          # constituents.value is the TreeStack node
                          # constituents.value.value is the Constituent itself (with the tree and the embedding)
-@@ -293,11 +300,10 @@
+@@ -293,11 +300,10 @@ class BaseModel(ABC):
              remove = set()
              for idx, state in enumerate(state_batch):
                  if state.broken:
@@ -60,7 +61,7 @@ diff --git a/stanza/models/constituency/base_model.py b/stanza/models/constituen
                      remove.add(idx)
                  elif state.finished(self):
                      predicted_tree = state.get_tree(self)
-@@ -322,7 +328,8 @@
+@@ -322,7 +328,8 @@ class BaseModel(ABC):
                      horizon_state = next(horizon_iterator, None)
  
                  state_batch.append(horizon_state)
@@ -70,7 +71,7 @@ diff --git a/stanza/models/constituency/base_model.py b/stanza/models/constituen
  
          treebank = utils.unsort(treebank, treebank_indices)
          return treebank
-@@ -401,7 +408,16 @@
+@@ -401,7 +408,16 @@ class BaseModel(ABC):
                      state_batch[idx] = state._replace(broken=True)
                      continue
  
@@ -88,7 +89,7 @@ diff --git a/stanza/models/constituency/base_model.py b/stanza/models/constituen
                  # too many transitions
                  # x20 is somewhat empirically chosen based on certain
                  # treebanks having deep unary structures, especially early
-@@ -436,12 +452,23 @@
+@@ -436,12 +452,23 @@ class BaseModel(ABC):
          transitions = [trans for state, trans in zip(state_batch, transitions) if not state.broken]
          if len(transitions) > 0:
              new_transitions = self.push_transitions([state.transitions for state in state_batch if not state.broken], transitions)
@@ -114,13 +115,13 @@ diff --git a/stanza/models/constituency/base_model.py b/stanza/models/constituen
              state_batch[state_idx] = state._replace(num_opens=state.num_opens + transition.delta_opens(),
                                                      word_position=word_position,
                                                      transitions=transition_stack,
-@@ -484,7 +511,10 @@
+@@ -484,7 +511,10 @@ class SimpleModel(BaseModel):
          return word_node
  
      def transform_word_to_constituent(self, state):
 -        return state.get_word(state.word_position)
 +        word = state.get_word(state.word_position)
-+        if self.transition_scheme in (TransitionScheme.CANONICAL_TOP_DOWN, TransitionScheme.CANONICAL_BOTTOM_UP, TransitionScheme.CANONICAL_IN_ORDER, TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER):
++        if self.transition_scheme in (TransitionScheme.CANONICAL_IN_ORDER, TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER):
 +            return word.children[0]
 +        return word
  
@@ -128,13 +129,14 @@ diff --git a/stanza/models/constituency/base_model.py b/stanza/models/constituen
          return dummy_list
 diff --git a/stanza/models/constituency/canonical_bottom_up.py b/stanza/models/constituency/canonical_bottom_up.py
 new file mode 100644
+index 00000000..b8203250
 --- /dev/null
 +++ b/stanza/models/constituency/canonical_bottom_up.py
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,126 @@
 +"""Explicit-arity non-binary BU from the user's canonical_BU.ipynb.
 +
-+SHIFT pushes a bare word; REDUCE(label, arity) builds every node, including
-+POS and ROOT; FINISH is explicit. Neural word features and composition are
++SHIFT pushes the supplied POS-tagged preterminal; REDUCE(label, arity)
++builds phrase and ROOT nodes; FINISH is explicit. Neural word features and composition are
 +shared with canonical TD. The legacy supplied-POS BOTTOM_UP scheme remains.
 +"""
 +from stanza.models.constituency.parse_transitions import (
@@ -157,11 +159,7 @@ new file mode 100644
 +    def is_legal(self, state, model):
 +        if not enabled(model) or state.finished(model) or state.empty_word_queue():
 +            return False
-+        # Require a leaf-parent before shifting another word. Both canonical
-+        # systems produce complete POS nodes instead of bare children mixed
-+        # with phrase children. All notebook gold derivations satisfy this.
-+        return (state.empty_constituents
-+                or not model.get_top_constituent(state.constituents).is_leaf())
++        return True
 +
 +    def update_state(self, state, model):
 +        return (state.word_position + 1, state.constituents,
@@ -199,9 +197,7 @@ new file mode 100644
 +            children.append(model.get_top_constituent(stack))
 +            stack = stack.pop()
 +        if any(child.is_leaf() for child in children):
-+            # A bare word must become a single-child leaf-parent. The action
-+            # predicts its label, including POS, just as in the notebook.
-+            return self.arity == 1 and self.label[0] not in model.root_labels
++            return False
 +        if self.label[0] in model.root_labels:
 +            return state.empty_word_queue() and state.num_constituents() == self.arity
 +        if self.arity == 1:
@@ -255,16 +251,17 @@ new file mode 100644
 +
 +
 +def yield_canonical_bottom_up_sequence(tree):
-+    if tree.is_leaf():
++    if tree.is_preterminal():
 +        yield CanonicalBUShift()
 +        return
-+    if not tree.children:
-+        raise ValueError('Canonical BU requires nonempty constituents')
++    if tree.is_leaf() or not tree.children:
++        raise ValueError('Canonical BU requires POS-tagged terminals')
 +    for child in tree.children:
 +        yield from yield_canonical_bottom_up_sequence(child)
 +    yield CanonicalBUReduce(tree.label, len(tree.children))
 diff --git a/stanza/models/constituency/canonical_in_order.py b/stanza/models/constituency/canonical_in_order.py
 new file mode 100644
+index 00000000..8f1ae2b8
 --- /dev/null
 +++ b/stanza/models/constituency/canonical_in_order.py
 @@ -0,0 +1,197 @@
@@ -467,13 +464,14 @@ new file mode 100644
 +    yield CanonicalIOReduce()
 diff --git a/stanza/models/constituency/canonical_top_down.py b/stanza/models/constituency/canonical_top_down.py
 new file mode 100644
+index 00000000..d5b05a2d
 --- /dev/null
 +++ b/stanza/models/constituency/canonical_top_down.py
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,181 @@
 +"""Canonical non-binary TD from the user's canonical_TD.ipynb.
 +
-+NT predicts every nonterminal, including POS and ROOT. SHIFT pushes a bare
-+word. REDUCE supplies neither label nor arity. FINISH is an explicit action.
++NT predicts phrase and ROOT labels. SHIFT pushes the supplied POS-tagged
++preterminal, so POS labels are not parsing actions. REDUCE supplies neither label nor arity. FINISH is an explicit action.
 +Stanza's Dummy objects represent the notebook's unmatched LabelMarkers;
 +neural embeddings/composition are shared, but native TD actions are not used.
 +"""
@@ -532,14 +530,8 @@ new file mode 100644
 +
 +class CanonicalShift(Transition):
 +    def is_legal(self, state, model):
-+        if state.num_opens == 1:
-+            # ROOT is the outer wrapper in the experiment data. A bare word
-+            # directly under ROOT would omit its POS node and could strand
-+            # unread input; open its leaf-parent first.
-+            return False
 +        return (enabled(model) and not state.finished(model)
-+                and not state.empty_word_queue() and not state.empty_constituents
-+                and isinstance(model.get_top_constituent(state.constituents), Dummy))
++                and not state.empty_word_queue() and state.num_opens > 0)
 +
 +    def update_state(self, state, model):
 +        return (state.word_position + 1, state.constituents,
@@ -635,22 +627,23 @@ new file mode 100644
 +
 +
 +def yield_canonical_top_down_sequence(tree):
-+    if tree.is_leaf() or not tree.children:
-+        raise ValueError('Canonical TD requires a nonempty parent for each word')
-+    yield CanonicalNT(tree.label)
 +    if tree.is_preterminal():
 +        yield CanonicalShift()
-+    else:
-+        for child in tree.children:
-+            yield from yield_canonical_top_down_sequence(child)
++        return
++    if tree.is_leaf() or not tree.children:
++        raise ValueError('Canonical TD requires POS-tagged terminals')
++    yield CanonicalNT(tree.label)
++    for child in tree.children:
++        yield from yield_canonical_top_down_sequence(child)
 +    yield CanonicalReduce()
 +
 +
-+def canonical_labels(trees):
++def canonical_labels(trees, include_pos=True):
 +    labels = set()
 +    def visit(tree):
 +        if not tree.is_leaf():
-+            labels.add(tree.label)
++            if include_pos or not tree.is_preterminal():
++                labels.add(tree.label)
 +            for child in tree.children:
 +                visit(child)
 +    for tree in trees:
@@ -658,6 +651,7 @@ new file mode 100644
 +    return sorted(labels)
 diff --git a/stanza/models/constituency/dependency_common.py b/stanza/models/constituency/dependency_common.py
 new file mode 100644
+index 00000000..86a09c6b
 --- /dev/null
 +++ b/stanza/models/constituency/dependency_common.py
 @@ -0,0 +1,151 @@
@@ -814,6 +808,7 @@ new file mode 100644
 +    ]
 diff --git a/stanza/models/constituency/dependency_constrained_parser.py b/stanza/models/constituency/dependency_constrained_parser.py
 new file mode 100644
+index 00000000..8ba85abe
 --- /dev/null
 +++ b/stanza/models/constituency/dependency_constrained_parser.py
 @@ -0,0 +1,80 @@
@@ -899,14 +894,14 @@ new file mode 100644
 +    main()
 diff --git a/stanza/models/constituency/dependency_constraints.py b/stanza/models/constituency/dependency_constraints.py
 new file mode 100644
+index 00000000..318fbd8a
 --- /dev/null
 +++ b/stanza/models/constituency/dependency_constraints.py
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,175 @@
 +"""The supplied dependency anchor constraints on canonical TD/BU actions.
 +
-+POS construction, the outer ROOT wrapper, and FINISH remain the same as in
-+the matched unconstrained experiments. A completed POS node is the atomic
-+anchor of the original dependency-only notebooks.
++SHIFT copies the supplied POS preterminal as an atomic anchor. The parser
++predicts relation projections and the outer ROOT wrapper, never POS labels.
 +"""
 +from dataclasses import dataclass
 +
@@ -936,7 +931,7 @@ new file mode 100644
 +            return 'marker'
 +        if node.is_leaf():
 +            return 'word'
-+        if node.is_preterminal() and node.label in self.tags:
++        if node.is_preterminal() and node.label not in self.relations and node.label != self.wrapper:
 +            return 'anchor'
 +        if node.label == self.wrapper:
 +            return 'wrapper'
@@ -997,22 +992,18 @@ new file mode 100644
 +                return None if parent.label == self.wrapper and not parent.children and len(frames) == 1 else 'root is reserved for the sole sentence projection'
 +            if parent.label not in self.relations:
 +                return 'Only relation projections admit dependent or POS children'
-+            if label in self.tags:
-+                return None if parent.anchors == 0 else 'A second direct anchor is forbidden'
 +            if label not in self.relations:
-+                return 'Unknown relation/POS label'
++                return 'Only relation labels can be opened; POS is supplied by SHIFT'
 +            u = sum(frame.label in self.relations and frame.anchors == 0 for frame in frames)
 +            return None if u + 1 <= m else 'Opening exceeds anchor capacity (u + 1 > m)'
 +        if isinstance(action, CanonicalShift):
-+            if m <= 0 or len(frames) < 2 or frames[-1].label not in self.tags or frames[-1].children:
-+                return 'SHIFT needs an empty POS marker and an unread word'
-+            return None if frames[-2].label in self.relations and frames[-2].anchors == 0 else 'SHIFT would create a second direct anchor'
++            if m <= 0 or not frames or frames[-1].label not in self.relations:
++                return 'SHIFT needs an open relation projection and an unread tagged word'
++            return None if frames[-1].anchors == 0 else 'SHIFT would create a second direct anchor'
 +        if isinstance(action, CanonicalReduce):
 +            if not frames:
 +                return 'REDUCE needs an open marker'
 +            frame = frames[-1]
-+            if frame.label in self.tags:
-+                return None if len(frame.children) == 1 and self.kind(frame.children[0]) == 'word' else 'A POS node must wrap exactly one bare word'
 +            if frame.label == self.wrapper:
 +                return None if len(frames) == 1 and m == 0 and len(frame.children) == 1 and frame.children[0].label == 'root' and self.kind(frame.children[0]) == 'projection' else 'ROOT must contain exactly the complete root projection'
 +            if frame.label not in self.relations or frame.anchors != 1:
@@ -1036,8 +1027,6 @@ new file mode 100644
 +            return 'Reduction arity exceeds the stack'
 +        selected = stack[-action.arity:]
 +        label = action.label[0]
-+        if label in self.tags:
-+            return None if action.arity == 1 and self.kind(selected[0]) == 'word' else 'POS reduction must wrap one bare word'
 +        if label == self.wrapper:
 +            return None if m == 0 and len(stack) == 1 and action.arity == 1 and stack[0].label == 'root' and self.kind(stack[0]) == 'projection' else 'ROOT must wrap the complete sentence root'
 +        if label not in self.relations:
@@ -1086,6 +1075,7 @@ new file mode 100644
 +        cls.is_legal = dispatch
 diff --git a/stanza/models/constituency/generalised_oracle.py b/stanza/models/constituency/generalised_oracle.py
 new file mode 100644
+index 00000000..4ebb9666
 --- /dev/null
 +++ b/stanza/models/constituency/generalised_oracle.py
 @@ -0,0 +1,328 @@
@@ -1419,6 +1409,7 @@ new file mode 100644
 +    return oracle
 diff --git a/stanza/models/constituency/generalised_transitions.py b/stanza/models/constituency/generalised_transitions.py
 new file mode 100644
+index 00000000..8429bea2
 --- /dev/null
 +++ b/stanza/models/constituency/generalised_transitions.py
 @@ -0,0 +1,319 @@
@@ -1742,15 +1733,16 @@ new file mode 100644
 +               'D-REDUCE': GeneralisedDReduce, 'FINISH': GeneralisedFinish}
 +    return [GeneralisedNT(value) if op == 'NT' else actions[op]() for op, value in oracle]
 diff --git a/stanza/models/constituency/lstm_model.py b/stanza/models/constituency/lstm_model.py
+index f497a972..d303859b 100644
 --- a/stanza/models/constituency/lstm_model.py
 +++ b/stanza/models/constituency/lstm_model.py
-@@ -898,12 +898,14 @@
+@@ -898,12 +898,14 @@ class LSTMModel(BaseModel, nn.Module):
  
      def transform_word_to_constituent(self, state):
          word_node = state.get_word(state.word_position)
 -        word = word_node.value
 +        tagged_word = word_node.value
-+        word = (tagged_word.children[0] if self.transition_scheme in (TransitionScheme.CANONICAL_TOP_DOWN, TransitionScheme.CANONICAL_BOTTOM_UP, TransitionScheme.CANONICAL_IN_ORDER, TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER)
++        word = (tagged_word.children[0] if self.transition_scheme in (TransitionScheme.CANONICAL_IN_ORDER, TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER)
 +                else tagged_word)
          if self.constituency_composition == ConstituencyComposition.TREE_LSTM:
              return Constituent(word, word_node.hx.view(self.num_tree_lstm_layers, self.hidden_size), self.word_zeros.view(self.num_tree_lstm_layers, self.hidden_size))
@@ -1761,7 +1753,7 @@ diff --git a/stanza/models/constituency/lstm_model.py b/stanza/models/constituen
              tree_hx = word_node.hx.view(self.num_tree_lstm_layers, self.hidden_size)
              tag_tensor = self.tag_tensors[self.tag_map.get(tag, UNK_ID)]
              tree_cx = self.constituent_reduce_embedding(tag_tensor)
-@@ -1212,7 +1214,8 @@
+@@ -1212,7 +1214,8 @@ class LSTMModel(BaseModel, nn.Module):
                              break
                      else: # yeah, else on a for loop, deal with it
                          pred_trans[idx] = None
@@ -1772,6 +1764,7 @@ diff --git a/stanza/models/constituency/lstm_model.py b/stanza/models/constituen
          return predictions, pred_trans, scores.squeeze(1)
  
 diff --git a/stanza/models/constituency/parse_transitions.py b/stanza/models/constituency/parse_transitions.py
+index 7681ced6..504fc70a 100644
 --- a/stanza/models/constituency/parse_transitions.py
 +++ b/stanza/models/constituency/parse_transitions.py
 @@ -1,5 +1,5 @@
@@ -1781,7 +1774,7 @@ diff --git a/stanza/models/constituency/parse_transitions.py b/stanza/models/con
  """
  
  from abc import ABC, abstractmethod
-@@ -55,6 +55,16 @@
+@@ -55,6 +55,16 @@ class TransitionScheme(Enum):
      # score: 0.8166
      IN_ORDER_UNARY     = 6, "inu"
  
@@ -1798,7 +1791,7 @@ diff --git a/stanza/models/constituency/parse_transitions.py b/stanza/models/con
  @functools.total_ordering
  class Transition(ABC):
      """
-@@ -146,10 +156,51 @@
+@@ -146,10 +156,51 @@ class Transition(ABC):
          deserialize strings in a possibly untrusted manner when
          loading from a checkpoint
          """
@@ -1850,7 +1843,7 @@ diff --git a/stanza/models/constituency/parse_transitions.py b/stanza/models/con
          labels = desc.split("(", maxsplit=1)
          if labels[0] not in ('CompoundUnary', 'OpenConstituent', 'Finalize'):
              raise ValueError("Unknown Transition %s" % desc)
-@@ -185,6 +236,8 @@
+@@ -185,6 +236,8 @@ class Shift(Transition):
          """
          if state.empty_word_queue():
              return False
@@ -1859,11 +1852,10 @@ diff --git a/stanza/models/constituency/parse_transitions.py b/stanza/models/con
          if model.is_top_down:
              # top down transition sequences cannot shift if there are currently no
              # Open transitions on the stack.  in such a case, the new constituent
-@@ -233,6 +286,62 @@
- 
+@@ -234,6 +287,62 @@ class Shift(Transition):
      def __hash__(self):
          return hash(37)
-+
+ 
 +class Reduce(Transition):
 +    """Build one labeled constituent from the top ``arity`` completed trees.
 +
@@ -1919,10 +1911,11 @@ diff --git a/stanza/models/constituency/parse_transitions.py b/stanza/models/con
 +    def __hash__(self):
 +        return hash(("Reduce", self.label, self.arity))
 +
- 
++
  class CompoundUnary(Transition):
      def __init__(self, *label):
-@@ -635,9 +744,12 @@
+         # the FIRST label will be the top of the tree
+@@ -635,10 +744,13 @@ class CloseConstituent(Transition):
      def __hash__(self):
          return hash(93)
  
@@ -1930,13 +1923,14 @@ diff --git a/stanza/models/constituency/parse_transitions.py b/stanza/models/con
 +def check_transitions(train_transitions, other_transitions, treebank_name, allow_unseen_arity=False, allow_unseen_canonical=False):
      """
      Check that all the transitions in the other dataset are known in the train set
-+
+ 
 +    With allow_unseen_arity, a Reduce with a known label and unseen arity
 +    is warned about rather than added to the inventory (development only).
- 
++
      Weird nested unaries are warned rather than failed as long as the
      components are all known
-@@ -649,6 +761,19 @@
+ 
+@@ -649,6 +761,19 @@ def check_transitions(train_transitions, other_transitions, treebank_name):
      unknown_transitions = set()
      for trans in other_transitions:
          if trans not in train_transitions:
@@ -1957,19 +1951,20 @@ diff --git a/stanza/models/constituency/parse_transitions.py b/stanza/models/con
                  if component not in train_transitions:
                      raise RuntimeError("Found transition {} in the {} set which don't exist in the train set".format(trans, treebank_name))
 diff --git a/stanza/models/constituency/parser_training.py b/stanza/models/constituency/parser_training.py
+index e181d0d2..a9faab24 100644
 --- a/stanza/models/constituency/parser_training.py
 +++ b/stanza/models/constituency/parser_training.py
-@@ -142,6 +142,9 @@
+@@ -142,6 +142,9 @@ def build_trainer(args, train_trees, dev_trees, silver_trees, foundation_cache,
      Builds a Trainer (with model) and the train_sequences and transitions for the given trees.
      """
      train_constituents = Tree.get_unique_constituent_labels(train_trees)
 +    if args['transition_scheme'] in (TransitionScheme.CANONICAL_TOP_DOWN, TransitionScheme.CANONICAL_BOTTOM_UP, TransitionScheme.CANONICAL_IN_ORDER, TransitionScheme.GENERALISED_BOTTOM_UP, TransitionScheme.GENERALISED_TOP_DOWN, TransitionScheme.GENERALISED_IN_ORDER):
 +        from stanza.models.constituency.canonical_top_down import canonical_labels
-+        train_constituents = canonical_labels(train_trees)
++        train_constituents = canonical_labels(train_trees, include_pos=args['transition_scheme'] not in (TransitionScheme.CANONICAL_TOP_DOWN, TransitionScheme.CANONICAL_BOTTOM_UP))
      tlogger.info("Unique constituents in training set: %s", train_constituents)
      if args['check_valid_states']:
          check_constituents(train_constituents, dev_trees, "dev", fail=args['strict_check_constituents'])
-@@ -178,7 +181,9 @@
+@@ -178,7 +181,9 @@ def build_trainer(args, train_trees, dev_trees, silver_trees, foundation_cache,
      tlogger.info("Unique transitions in training set:\n  %s", "\n  ".join(map(lambda x: ("%s: %d" % (x, train_transition_counts.get(x))), train_transitions)))
      expanded_train_transitions = set(train_transitions + [x for trans in train_transitions for x in trans.components()])
      if args['check_valid_states']:
@@ -1980,7 +1975,7 @@ diff --git a/stanza/models/constituency/parser_training.py b/stanza/models/const
          # theoretically could just train based on the items in the silver dataset
          parse_transitions.check_transitions(expanded_train_transitions, silver_transitions, "silver")
  
-@@ -413,7 +418,25 @@
+@@ -413,7 +418,25 @@ def iterate_training(args, trainer, train_trees, train_sequences, transitions, d
  
      # TODO: refactor the oracle choice into the transition scheme?
      oracle = None
@@ -1990,11 +1985,11 @@ diff --git a/stanza/models/constituency/parser_training.py b/stanza/models/const
 +    elif args['transition_scheme'] is TransitionScheme.CANONICAL_TOP_DOWN:
 +        if args.get('oracle_frequency', 0) or args.get('oracle_forced_errors', 0) or args.get('oracle_level') != 0:
 +            raise ValueError('CANONICAL_TOP_DOWN currently requires static oracle: set all oracle options to 0')
-+        tlogger.info("CANONICAL_TOP_DOWN uses NT(label), bare-word SHIFT, REDUCE, FINISH and static teacher forcing")
++        tlogger.info("CANONICAL_TOP_DOWN uses NT(label), supplied-POS SHIFT, REDUCE, FINISH and static teacher forcing")
 +    elif args['transition_scheme'] is TransitionScheme.CANONICAL_BOTTOM_UP:
 +        if args.get('oracle_frequency', 0) or args.get('oracle_forced_errors', 0) or args.get('oracle_level') != 0:
 +            raise ValueError('CANONICAL_BOTTOM_UP currently requires static oracle: set all oracle options to 0')
-+        tlogger.info("CANONICAL_BOTTOM_UP uses bare-word SHIFT, REDUCE(label, arity) including POS, FINISH and static teacher forcing")
++        tlogger.info("CANONICAL_BOTTOM_UP uses supplied-POS SHIFT, phrase REDUCE(label, arity), FINISH and static teacher forcing")
 +    elif args['transition_scheme'] is TransitionScheme.CANONICAL_IN_ORDER:
 +        if args.get('oracle_frequency', 0) or args.get('oracle_forced_errors', 0) or args.get('oracle_level') != 0:
 +            raise ValueError('CANONICAL_IN_ORDER currently requires static oracle: set all oracle options to 0')
@@ -2007,7 +2002,7 @@ diff --git a/stanza/models/constituency/parser_training.py b/stanza/models/const
          oracle = InOrderOracle(trainer.root_labels, args['oracle_level'], args['additional_oracle_levels'], args['deactivated_oracle_levels'])
      elif args['transition_scheme'] is TransitionScheme.IN_ORDER_COMPOUND:
          oracle = InOrderCompoundOracle(trainer.root_labels, args['oracle_level'], args['additional_oracle_levels'], args['deactivated_oracle_levels'])
-@@ -749,7 +772,7 @@
+@@ -749,7 +772,7 @@ def run_dev_set(model, retagged_trees, original_trees, args, evaluator=None, ana
          #generated_treebanks = [best_treebank] + generated_treebanks
  
          # TODO: if the model is dropping trees, this will not work
@@ -2016,7 +2011,7 @@ diff --git a/stanza/models/constituency/parser_training.py b/stanza/models/const
                          for parses in zip(*generated_treebanks)]
  
      if len(full_results) < len(retagged_trees):
-@@ -768,6 +791,9 @@
+@@ -768,6 +791,9 @@ def run_dev_set(model, retagged_trees, original_trees, args, evaluator=None, ana
          else:
              with open(pred_file, 'w') as fout:
                  for tree in full_results:
@@ -2026,7 +2021,7 @@ diff --git a/stanza/models/constituency/parser_training.py b/stanza/models/const
                      output_tree = tree.predictions[0].tree
                      if args['predict_output_gold_tags']:
                          output_tree = output_tree.replace_tags(tree.gold)
-@@ -778,6 +804,9 @@
+@@ -778,6 +804,9 @@ def run_dev_set(model, retagged_trees, original_trees, args, evaluator=None, ana
                  pred_file = os.path.join(args['predict_dir'], args['predict_file'] + ".%03d.pred.mrg" % i)
                  with open(pred_file, 'w') as fout:
                      for tree in generated_treebanks[-(i+1)]:
@@ -2036,7 +2031,7 @@ diff --git a/stanza/models/constituency/parser_training.py b/stanza/models/const
                          output_tree = tree.predictions[0].tree
                          if args['predict_output_gold_tags']:
                              output_tree = output_tree.replace_tags(tree.gold)
-@@ -789,25 +818,29 @@
+@@ -789,25 +818,29 @@ def run_dev_set(model, retagged_trees, original_trees, args, evaluator=None, ana
                      fout.write(args['predict_format'].format(tree.gold))
                      fout.write("\n")
  
@@ -2074,9 +2069,10 @@ diff --git a/stanza/models/constituency/parser_training.py b/stanza/models/const
 +    kbestF1 = response.kbestF1 * coverage if response.HasField("kbestF1") else None
 +    return response.f1 * coverage, kbestF1, response.treeF1
 diff --git a/stanza/models/constituency/state.py b/stanza/models/constituency/state.py
+index b85b89da..85fff729 100644
 --- a/stanza/models/constituency/state.py
 +++ b/stanza/models/constituency/state.py
-@@ -62,6 +62,23 @@
+@@ -62,6 +62,23 @@ class State(namedtuple('State', ['word_queue', 'transitions', 'constituents', 'g
          return self.word_queue[pos+1]
  
      def finished(self, model):
@@ -2101,6 +2097,7 @@ diff --git a/stanza/models/constituency/state.py b/stanza/models/constituency/st
  
      def get_tree(self, model):
 diff --git a/stanza/models/constituency/transition_sequence.py b/stanza/models/constituency/transition_sequence.py
+index 2d1e7648..41065bc2 100644
 --- a/stanza/models/constituency/transition_sequence.py
 +++ b/stanza/models/constituency/transition_sequence.py
 @@ -1,13 +1,13 @@
@@ -2119,7 +2116,7 @@ diff --git a/stanza/models/constituency/transition_sequence.py b/stanza/models/c
  from stanza.models.constituency.tree_reader import read_trees
  from stanza.utils.get_tqdm import get_tqdm
  
-@@ -124,11 +124,42 @@
+@@ -124,11 +124,42 @@ def yield_in_order_compound_sequence(tree, transition_scheme):
  
      yield Finalize(tree.label)
  
@@ -2164,9 +2161,10 @@ diff --git a/stanza/models/constituency/transition_sequence.py b/stanza/models/c
      elif (transition_scheme is TransitionScheme.IN_ORDER_COMPOUND or
            transition_scheme is TransitionScheme.IN_ORDER_UNARY):
 diff --git a/stanza/models/constituency/utils.py b/stanza/models/constituency/utils.py
+index fbac5ed1..3a17dd39 100644
 --- a/stanza/models/constituency/utils.py
 +++ b/stanza/models/constituency/utils.py
-@@ -203,6 +203,12 @@
+@@ -203,6 +203,12 @@ def get_open_nodes(trees, transition_scheme):
      Return a list of all open nodes in the given dataset.
      Depending on the parameters, may be single or compound open transitions.
      """

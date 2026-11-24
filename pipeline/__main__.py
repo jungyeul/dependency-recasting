@@ -26,7 +26,7 @@ def arguments():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--lang', required=True, help='Stanza language code, e.g. en or zh-hans')
     parser.add_argument('--systems', nargs='+', choices=SCHEMES, default=['td', 'bu'])
-    parser.add_argument('--seeds', nargs='+', type=int, default=list(SEEDS), metavar='SEED')
+    parser.add_argument('--seeds', nargs='+', type=int, default=[1111], metavar='SEED')
     parser.add_argument('--stanza', type=Path, default=ROOT.parent / 'stanza',
                         help='External patched Stanza source checkout (default: sibling stanza directory)')
     parser.add_argument('--device', default='cuda:0', help='PyTorch device, e.g. cuda:0 or cpu')
@@ -41,8 +41,10 @@ def arguments():
     parser.add_argument('--charlm', choices=('auto', 'none'), default='auto')
     parser.add_argument('--pretrain', type=Path, help='Use a local Stanza word-vector .pt file')
     parser.add_argument('--bert-model', help='Transformer ID or directory. Use "none" to disable.')
-    parser.add_argument('--epochs', type=int, default=100)
-    parser.add_argument('--epoch-size', type=int, default=5000, help='0 uses the whole training split')
+    parser.add_argument('--bert-finetune', action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument('--bert-learning-rate', type=float, default=2e-5)
+    parser.add_argument('--epochs', type=int, default=10)
+    parser.add_argument('--epoch-size', type=int, default=0, help='0 uses the whole training split')
     parser.add_argument('--batch-size', type=int, default=16)
     parser.add_argument('--eval-batch-size', type=int, default=32)
     parser.add_argument('--hidden-size', type=int, default=256)
@@ -186,12 +188,14 @@ def train_parser(args, directory, sources, condition, system, seed, resources, e
         native = 'stanza.models.constituency.dependency_constrained_parser'
 
     transformer = (['--no_bert_model'] if args.bert_model == 'none'
-                   else ['--bert_model', args.bert_model, '--bert_hidden_layers', 4, '--no_bert_finetune'])
+                   else ['--bert_model', args.bert_model, '--bert_hidden_layers', 4,
+                         '--bert_finetune' if args.bert_finetune else '--no_bert_finetune',
+                         '--bert_learning_rate', args.bert_learning_rate / args.learning_rate])
     train = ['-m', native, *common, *constraint_args, '--mode', 'train',
              '--train_file', prepared / 'train.mrg', '--eval_file', prepared / 'dev.mrg',
              '--checkpoint_save_name', checkpoint, '--no_multistage', '--optim', 'adamw',
              '--loss', 'cross', '--learning_rate', args.learning_rate, '--epochs', args.epochs,
-             '--epoch_size', args.epoch_size, '--train_batch_size', args.batch_size,
+             '--epoch_size', args.epoch_size, '--train_batch_size', args.batch_size, '--no_train_remove_duplicates',
              '--hidden_size', args.hidden_size, *transformer]
     check_config(leaf / 'config.json', dict(command=list(map(str, train)), patch_sha256=sha256(PATCH),
                                            preparation_sha256=sha256(prepared / 'preparation.json')))

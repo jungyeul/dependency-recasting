@@ -18,11 +18,33 @@ python -m pip install -e ../stanza -r requirements.txt
 export CORENLP_HOME=/path/to/stanford-corenlp
 ```
 
-For an existing checkout at that revision, apply the patch once and pass `--stanza /path/to/stanza` if it is elsewhere. The pipeline resolves the language's Stanza vector and character models and uses Stanza's POS tagger by default. Use `--resources` for a different model cache, `--pretrain` for a local Stanza embedding file, and `--gold-pos` to keep the input tags. The default frozen transformer is BERT large cased for English, BERT base Chinese for Simplified Chinese, and XLM-R base for other languages. Override it with `--bert-model`. The language code follows Stanza, for example `en` or `zh-hans`.
+For an existing checkout at that revision, apply the patch once and pass `--stanza /path/to/stanza` if it is elsewhere. The pipeline resolves the language's Stanza vector and character models and uses Stanza's POS tagger by default. Use `--resources` for a different model cache, `--pretrain` for a local Stanza embedding file, and `--gold-pos` to keep the input tags. The default transformer is BERT large cased for English, BERT base Chinese for Simplified Chinese, and XLM-R base for other languages. Full transformer fine-tuning is enabled by default, with transformer learning rate `2e-5`. Override the encoder with `--bert-model`. The language code follows Stanza, for example `en` or `zh-hans`.
+
+## POS-first fine-tuned parsing
+
+For new controlled runs, train a separate Stanza POS tagger first. Its selected checkpoint retags train, dev and test from words only; training-set retagging is in-sample. BU and TD share that frozen tagger and the exact cached tagged trees. SHIFT carries the supplied `(word, predicted POS)` preterminal. The parser action inventory contains phrase/dependency labels and ROOT, with no POS-prediction actions. Unknown supplied tags retain their labels and use the unknown tag embedding.
+
+To reuse a POS tagger from another syntactic representation of the same corpus, add `--shared-pos-cache /path/to/completed/cache` during preparation. The POS stage verifies the train/dev/test words and gold POS labels against that cache before importing its frozen predictions and checkpoint. It accounts for PTB round-bracket notation and escaped labels, preserves the recasting word sequence, and records the source cache checksum. No second POS model is trained. The parser encoder is configured independently of the POS encoder.
+
+The POS stage uses seed 1111, at most 50,000 updates, evaluation every 100 updates, and checkpoint selection by development XPOS accuracy. After 3,000 updates without improvement, it switches from Adam to AMSGrad; another 3,000 updates without improvement stops training. Its transformer features are frozen. Gold targets use the recast preterminal inventory, including the existing UPOS fallback for treebanks without XPOS.
+
+The fresh parser comparison uses seed 1111 and ten complete passes per system, including duplicate training sentences. Both parsers independently fine-tune the same pretrained encoder. Parser learning rate is `0.001`, transformer learning rate is `0.00002`, batch size is four, hidden size is 256, and dynamic-oracle sampling and multistage training are disabled. Development bracket F1 selects the parser checkpoint. Use XLM-R base for the UD comparison and BERT-large-cased for PTB; supply the corresponding cached transformer directory to reproduce an exact model revision.
+
+```sh
+python -m pipeline.wordpos --stage prepare --spec runs/en_ewt.json \
+  --dataset en_ewt --lang en --train data/train.conllu \
+  --dev data/dev.conllu --test data/test.conllu --out runs/en_ewt \
+  --bert-model FacebookAI/xlm-roberta-base --pretrain /path/to/en/pretrain/conll17.pt
+python -m pipeline.wordpos --stage pos --spec runs/en_ewt.json --stanza /path/to/stanza
+python -m pipeline.wordpos --stage bu --spec runs/en_ewt.json --stanza /path/to/stanza
+python -m pipeline.wordpos --stage td --spec runs/en_ewt.json --stanza /path/to/stanza
+```
+
+Pass `--charlm-forward` and `--charlm-backward` during preparation when the declared feature configuration includes them. `--stage all` runs the POS stage followed by BU and TD. The parser refuses smoke-test taggers, checks the shared cache hashes, and records a finite nonzero transformer-gradient check during actual training. The tagged-Shift models require fresh parser training; checkpoints from the earlier bare-word/POS-action experiments remain a separate condition.
 
 ## Run an experiment
 
-Each invocation takes one treebank with separate train, dev, and test files in CoNLL-U format. Use a common output directory to reuse full-data constrained models in post-editing. Each selected parser runs independently for each seed. The default is TD and BU with seeds 1111, 2222, and 3333.
+Each invocation takes one treebank with separate train, dev, and test files in CoNLL-U format. Use a common output directory to reuse full-data constrained models in post-editing. Each selected parser runs independently for each seed. The default is TD and BU, seed 1111, and ten complete training passes (`--epoch-size 0`). Pass three seeds explicitly when reproducing the earlier three-seed experiments.
 
 ```sh
 # Constrained TD with one seed
@@ -33,8 +55,8 @@ python -m pipeline constrained --lang en --systems td --seeds 1111 \
 python -m pipeline postedit --lang en --systems td bu --seeds 1111 2222 3333 \
   --train data/train.conllu --dev data/dev.conllu --test data/test.conllu --out runs/example
 
-# Unconstrained BU with automated repair and all three default seeds
-python -m pipeline unconstrained --lang en --systems bu \
+# Unconstrained BU with automated repair and three explicitly requested seeds
+python -m pipeline unconstrained --lang en --systems bu --seeds 1111 2222 3333 \
   --train data/train.conllu --dev data/dev.conllu --test data/test.conllu --out runs/example
 ```
 
