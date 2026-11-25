@@ -82,7 +82,7 @@ class UATargetTests(unittest.TestCase):
             self.assertEqual(len(list(conllu_blocks(out/'auxiliary/sources/train.conllu'))),2)
             self.assertEqual(len(list(conllu_blocks(out/'auxiliary/sources/test.conllu'))),3)
             self.assertIn('PREDICTED w2',(out/'auxiliary/data/test.mrg').read_text())
-            self.assertEqual(json.load(open(out/'PREPARED.json'))['expected_pooled_pairs'],6)
+            self.assertEqual(json.loads((out/'PREPARED.json').read_text())['expected_pooled_pairs'],6)
 
 
 class UANeuralTests(unittest.TestCase):
@@ -109,6 +109,23 @@ class UANeuralTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             model.save(Path(folder));loaded=POSCopyT5.load(Path(folder),tokenizer)
             self.assertTrue(loaded.ua_only);self.assertEqual(loaded.generate_trees([row],'cpu',1)[0],generated)
+        # Exercise the actual training/checkpoint/evaluation entry point offline.
+        from pipeline.ud_tree_editor import train_editor
+        from pipeline.data import attachment_scores
+        from pipeline.path import rewrite_block
+        template=parse_conllu(TEXT)[0];block=TEXT.strip().splitlines()
+        before=attachment_scores([block],[rewrite_block(block,row['heads'],row['relations'])])
+        data=dict(groups={s+'/seed_1111':([row],before) for s in ['bu','td']},gold=[block],templates=[template],total=3)
+        with tempfile.TemporaryDirectory() as folder:
+            base=Path(folder)/'base';backbone.save_pretrained(base);tokenizer.save_pretrained(base)
+            output=Path(folder)/'editor';output.mkdir()
+            args=argparse.Namespace(output=output,seed=1111,model=str(base),device='cpu',batch_size=2,grad_accum=8,learning_rate=5e-5,epochs=1,patience=3,pos='xpos',systems=['bu','td'],seeds=[1111])
+            train_editor(args,dict(editing='UA only'),{s:data for s in ['train','dev','test']},relations,['NN','VB'],evaluation=evaluate)
+            complete=json.loads((output/'COMPLETE.json').read_text())
+            self.assertEqual(complete['editing'],'UA only')
+            for result in complete['test']['runs'].values():
+                self.assertEqual(result['ua_after'],0);self.assertEqual(result['delta_uas_pp'],0)
+                self.assertEqual(result['non_ua_label_changes'],0)
 
 
 if __name__=='__main__':unittest.main()
