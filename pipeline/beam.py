@@ -88,6 +88,8 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--splits', nargs='+', choices=('dev', 'test'), required=True)
     parser.add_argument('--gold-files', nargs='+', type=Path, required=True)
+    parser.add_argument('--condition', choices=('constrained', 'unconstrained'), default='constrained')
+    parser.add_argument('--pretagged', action='store_true', help='Inputs already contain the frozen predicted POS tags')
     parser.add_argument('native', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     settings = constituency_parser.parse_args(['--mode', 'predict', *args.native[1:]])
@@ -99,9 +101,14 @@ def main():
     trainer = Trainer.load(str(args.checkpoint), args=resources, foundation_cache=cache)
     model = trainer.model.eval()
     spec = read_json(args.prepared / 'dependency_constraints.json')
-    if model.args.get('dependency_constraint_config') != spec:
-        raise ValueError('Beam-4 requires a constrained checkpoint built with the same training roles')
-    policy = DependencyPolicy(spec['relation_labels'], model.tags)
+    if args.condition == 'constrained':
+        if model.args.get('dependency_constraint_config') != spec:
+            raise ValueError('Beam-4 requires the same constrained training roles')
+        policy = DependencyPolicy(spec['relation_labels'], model.tags)
+    else:
+        if model.args.get('dependency_constraint_config') is not None:
+            raise ValueError('Unconstrained beam decoding cannot use a constrained checkpoint')
+        policy = None
     args.output.mkdir(parents=True, exist_ok=True)
     scores = {}
     for split, gold in zip(args.splits, args.gold_files, strict=True):
@@ -115,16 +122,17 @@ def main():
                 lines[index] = settings['predict_format'].format(tree)
         predictions = args.output / f'{split}.pred.mrg'
         predictions.write_text(''.join((tree or '').strip() + '\n' for tree in lines), encoding='utf-8')
-        result = evaluate_predictions(gold, predictions, args.output, split, recover_without_fixing,
+        result = evaluate_predictions(gold, predictions, args.output, split,
+                                      recover_without_fixing if policy else None,
                                       allow_incomplete=True)
-        if result['valid_percent'] not in (None, 100) or result['ua_arcs']:
+        if policy and (result['valid_percent'] not in (None, 100) or result['ua_arcs']):
             raise ValueError('A constrained beam prediction failed validity checks')
         with (args.output / f'{split}.raw.jsonl').open('w', encoding='utf-8') as stream:
             for index, tree in enumerate(lines, 1):
                 stream.write(json.dumps({'sentence': index, 'tree': tree}, ensure_ascii=False) + '\n')
         scores[split] = result
-    write_json(args.output / 'run.json', {'status': 'complete', 'checkpoint_condition': 'constrained', 'beam_width': 4,
-                                          'pos_condition': 'predicted' if tagger else 'gold', 'results': scores})
+    write_json(args.output / 'run.json', {'status': 'complete', 'checkpoint_condition': args.condition, 'beam_width': 4,
+                                          'pos_condition': 'predicted' if tagger or args.pretagged else 'gold', 'results': scores})
 
 
 if __name__ == '__main__':

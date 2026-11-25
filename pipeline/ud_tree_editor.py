@@ -175,6 +175,11 @@ def collate(tokenizer, model, examples):
                                                 else tokenizer.convert_tokens_to_ids(token))
         if count != len(row['pos']):
             raise ValueError('A training target omitted a POS tag')
+        if row.get('ua_only'):
+            for index, token in enumerate(row['source']):
+                if not token.startswith(('(', ')')) or relation_parts(token[1:])[0] != 'UA':
+                    labels[batch_id, index] = -100
+            labels[batch_id, len(row['target']):] = -100
         copied[batch_id, len(row['target']) + 1:] = count
         positions[batch_id, :count] = torch.tensor(row['copy_positions'])
     return dict(inputs, labels=labels, decoder_input_ids=decoder, copied=copied,
@@ -228,7 +233,7 @@ def aggregate(reports, systems, seeds):
             for system in systems}
 
 
-def train_editor(args, configuration, datasets, relations, tags, summary=None):
+def train_editor(args, configuration, datasets, relations, tags, summary=None, evaluation=evaluate):
     if (args.output / 'STARTED.json').is_file():
         raise ValueError('An editor run already started. Preserve its artifacts before restarting.')
     from functools import partial
@@ -247,16 +252,26 @@ def train_editor(args, configuration, datasets, relations, tags, summary=None):
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     backbone = T5ForConditionalGeneration.from_pretrained(args.model)
     add_tree_tokens(tokenizer, backbone, relations, tags)
-    model = POSCopyT5(backbone, tokenizer, relations)
+    ua_only = configuration.get('editing') == 'UA only'
+    model = POSCopyT5(backbone, tokenizer, relations, ua_only=ua_only)
     for data in datasets.values():
         encode_rows(tokenizer, data)
     train = datasets['train']['groups']
+    if ua_only:
+        train = {name: ([row for row in rows if row.get('ua_ids') and row.get('supervised', True)], baseline)
+                 for name, (rows, baseline) in train.items()}
+        train = {name: value for name, value in train.items() if value[0]}
+        if not train:
+            raise ValueError('No UA-containing, root-compatible training examples')
     total = sum(len(rows) for rows, _ in train.values())
+    language_groups = Counter(name.split('/')[0] for name in train)
     examples = []
     for name, (rows, _) in train.items():
         if not rows:
             raise ValueError(f'No completed held-out training predictions for {name}')
         weight = total / (len(train) * len(rows))
+        if ua_only and configuration.get('equal_language_weight'):
+            weight = total / (len(language_groups) * language_groups[name.split('/')[0]] * len(rows))
         examples.extend((row, weight) for row in rows)
     write_json(args.output / 'STARTED.json', dict(format=FORMAT, configuration=configuration,
         examples=total, pool={name: len(rows) for name, (rows, _) in train.items()},
@@ -298,7 +313,7 @@ def train_editor(args, configuration, datasets, relations, tags, summary=None):
                 optimizer.step()
                 scheduler.step()
                 optimizer.zero_grad(set_to_none=True)
-        reports = evaluate(model, datasets['dev'], device, args.batch_size)
+        reports = evaluation(model, datasets['dev'], device, args.batch_size)
         score = statistics.mean(r['las_after'] for r in reports.values())
         if score > best:
             best, best_epoch = score, epoch
@@ -314,9 +329,9 @@ def train_editor(args, configuration, datasets, relations, tags, summary=None):
     if device.type == 'cuda':
         torch.cuda.empty_cache()
     model = POSCopyT5.load(args.output / 'best_model', tokenizer).to(device)
-    final = dict(format=FORMAT, pos_type=args.pos, editing='DEPREL only', best_epoch=best_epoch, epochs_completed=len(history))
+    final = dict(format=FORMAT, pos_type=args.pos, editing='UA only' if ua_only else 'DEPREL only', best_epoch=best_epoch, epochs_completed=len(history))
     for split in ('dev', 'test'):
-        scores = evaluate(model, datasets[split], device, args.batch_size, args.output / 'final' / split)
+        scores = evaluation(model, datasets[split], device, args.batch_size, args.output / 'final' / split)
         final[split] = dict(runs=scores, summary=summary(scores) if summary else aggregate(scores, args.systems, args.seeds))
     write_json(args.output / 'COMPLETE.json', final)
     emit(event='complete', best_epoch=best_epoch)

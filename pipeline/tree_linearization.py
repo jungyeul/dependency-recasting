@@ -131,13 +131,14 @@ def relabel(tree, labels):
 
 class TreeGrammar:
     """Keep source brackets, POS, root placement, and PATH markers fixed."""
-    def __init__(self, relations, source):
+    def __init__(self, relations, source, ua_only=False):
         self.relations = tuple(relations)
         self.source = tuple(source)
         self.pos = tuple(pos_yield(source))
         self.stack = []
         self.position = self.copied = 0
         self.complete = False
+        self.ua_only = ua_only
         if not self.pos or self.source[0] != '(root' or self.source[-1] != ')root':
             raise ValueError('The source must have one outer root projection')
         if len(self.source) != 3 * len(self.pos):
@@ -150,9 +151,12 @@ class TreeGrammar:
         if expected.startswith('('):
             if self.position == 0:
                 return ['(root']
+            if self.ua_only and relation_parts(expected[1:])[0] != 'UA':
+                return [expected]
             markers = relation_parts(expected[1:])[1]
             choices = ['(' + label for label in self.relations
-                       if relation_parts(label)[0] != 'root' and relation_parts(label)[1] == markers]
+                       if relation_parts(label)[0] != 'root' and relation_parts(label)[1] == markers
+                       and (not self.ua_only or relation_parts(label)[0] not in ('UA', 'dummy'))]
             if not choices:
                 raise ValueError('No relation preserves this source PATH marker pattern')
             return choices

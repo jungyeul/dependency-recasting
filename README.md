@@ -120,6 +120,40 @@ Prepared `train.jsonl`, `dev.jsonl`, and `test.jsonl` files contain the exact so
 
 The previous query/KEEP editor is available explicitly through `--editor-format relations`. Its targets and training filters differ from the tree editor described above.
 
+## Unconstrained UA labeler
+
+The UA labeler uses the same POS-only paired-bracket format and T5-base settings as the relation editor. It can replace only a source `UA` label. Every other relation, every bracket, every word and POS position, the root, and PATH markers are fixed. UD uses predicted UPOS in the encoder; PTB uses XPOS. Original parser POS tags are restored in saved output trees. No words or position-ID tokens enter T5. The active comparison covers the nine UD treebanks and PTB.
+
+```text
+source: (root (UA NOUN )UA VERB (dep NOUN )dep )root
+target: (root (nsubj NOUN )nsubj VERB (dep NOUN )dep )root
+```
+
+The known `dep` label remains unchanged even if another gold label would be preferable. Only UA opening/closing positions receive training loss. Sentences without UA receive an exact copy and do not update the UA model. Supervised UA slots use their dependent token's gold DEPREL even when the predicted head is wrong. Root-incompatible training rows are counted and excluded from optimizer updates. Evaluation retains all available predictions and checks unchanged dependency heads, UAS, existing labels, words, and POS. Failed parser sentences retain the full-split scoring denominator.
+
+Wait for a dataset's full-data unconstrained BU and TD models to finish. Split its training sentences in their original order. Train fresh seed-1111 BU and TD models on the first half for ten complete passes, and obtain beam-4 predictions on the second half. Both half parsers reuse the same frozen full-data POS checkpoint and cached tags. Thus the second half is held out from syntactic-parser training; upstream POS supervision is reused. Apply the unchanged original fixing rules, pool the two held-out prediction groups, and train one dataset-specific UA model. With one seed the pool contains `2 * ceil(N/2)` available pairs before failed predictions; only root-compatible UA-bearing rows update T5. Full-model beam-4 development/test predictions supply model selection and final evaluation. Compare UA labeling against these same repaired beam-4 baselines.
+
+```sh
+python -m pipeline.ua_pipeline --spec runs/en_ewt.json --output runs/ua/en_ewt \
+  --stanza /path/to/patched/stanza --stage prepare
+# Run aux-bu and aux-td, then full-bu and full-td, using the same arguments.
+python -m pipeline.ua_pipeline --spec runs/en_ewt.json --output runs/ua/en_ewt \
+  --stanza /path/to/patched/stanza --stage editor-prepare
+python -m pipeline.ua_pipeline --spec runs/en_ewt.json --output runs/ua/en_ewt \
+  --stanza /path/to/patched/stanza --stage editor
+```
+
+The editor uses seed 1111, at most 20 epochs, patience three, batch size two, eight accumulation steps, and learning rate `5e-5`. The earliest highest mean development LAS across BU/TD selects the model. Data manifests record actual counts, UA slots and exclusions. A zero-supervision dataset receives an explicit `NO_UA_SUPERVISION.json` record. An interrupted editor is preserved rather than overwritten. Parser training resumes from compatible saved state.
+
+For a generic UA labeler, provide a JSON list of the nine dataset-specific `editor-manifest.json` paths, then run:
+
+```sh
+python -m pipeline.ua_editor --generic nine-ud-ua-manifests.json \
+  --output runs/ua/generic_upos/editor
+```
+
+This pools the same nine UPOS datasets with equal loss weight per language and equal weight across its available parser groups. Selection uses equally weighted mean development LAS across languages and BU/TD. Generic training can begin as soon as all nine datasets are prepared; it does not require completed dataset-specific T5 models. PTB is kept separate. Generic training inputs are saved as `train.jsonl`; corpora and generated datasets stay outside Git.
+
 ## Generic UD editor
 
 Prepare the language-specific UPOS datasets first. A manifest lists their editor directories; the nine-treebank experiment uses English EWT, Finnish TDT, Ancient Greek Perseus, French GSD, Hebrew HTB, Russian GSD, Tamil TTB, Uyghur UDT, and Wolof WTB.

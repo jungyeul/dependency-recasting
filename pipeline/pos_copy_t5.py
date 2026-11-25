@@ -10,15 +10,16 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .tree_linearization import TreeGrammar
+from .tree_linearization import TreeGrammar, relation_parts
 
 
 class POSCopyT5(nn.Module):
-    def __init__(self, backbone, tokenizer, relations):
+    def __init__(self, backbone, tokenizer, relations, ua_only=False):
         super().__init__()
         self.backbone = backbone
         self.tokenizer = tokenizer
         self.relations = tuple(sorted(relations))
+        self.ua_only = ua_only
         self.structural = [sign + label for sign in ('(', ')') for label in self.relations] + ['</s>']
         self.actions = self.structural + ['<copy-pos>']
         self.action_index = {name: i for i, name in enumerate(self.actions)}
@@ -47,6 +48,15 @@ class POSCopyT5(nn.Module):
 
     @torch.inference_mode()
     def generate_trees(self, rows, device, batch_size):
+        if self.ua_only:
+            active = [i for i, row in enumerate(rows) if any(t.startswith('(') and relation_parts(t[1:])[0] == 'UA' for t in row['source'])]
+            outputs = [list(row['source']) for row in rows]
+            for index, tree in zip(active, self._generate_trees([rows[i] for i in active], device, batch_size), strict=True):
+                outputs[index] = tree
+            return outputs
+        return self._generate_trees(rows, device, batch_size)
+
+    def _generate_trees(self, rows, device, batch_size):
         self.eval()
         outputs = []
         for start in range(0, len(rows), batch_size):
@@ -59,7 +69,7 @@ class POSCopyT5(nn.Module):
             lengths = torch.tensor([len(r['pos']) for r in batch], device=device)
             for i, row in enumerate(batch):
                 positions[i, :len(row['pos'])] = torch.tensor(row['copy_positions'], device=device)
-            grammars = [TreeGrammar(self.relations, r['source']) for r in batch]
+            grammars = [TreeGrammar(self.relations, r['source'], ua_only=self.ua_only) for r in batch]
             trees = [[] for _ in batch]
             done = [False] * len(batch)
             decoder_ids = torch.full((len(batch), 1), self.tokenizer.pad_token_id,
@@ -99,7 +109,7 @@ class POSCopyT5(nn.Module):
         folder.mkdir(parents=True, exist_ok=True)
         self.backbone.save_pretrained(folder / 't5', safe_serialization=True)
         torch.save(self.copy_projection.state_dict(), folder / 'copy_projection.pt')
-        (folder / 'copy.json').write_text(json.dumps({'relations': self.relations, 'structure': 'fixed-source-brackets-path'}, indent=2) + '\n')
+        (folder / 'copy.json').write_text(json.dumps({'relations': self.relations, 'structure': 'fixed-source-brackets-path', 'ua_only': self.ua_only}, indent=2) + '\n')
 
     @classmethod
     def load(cls, folder, tokenizer):
@@ -110,7 +120,7 @@ class POSCopyT5(nn.Module):
             raise ValueError('This checkpoint was not trained as a label-only editor')
         relations = metadata['relations']
         model = cls(T5ForConditionalGeneration.from_pretrained(folder / 't5', local_files_only=True),
-                    tokenizer, relations)
+                    tokenizer, relations, ua_only=metadata.get('ua_only', False))
         model.copy_projection.load_state_dict(torch.load(folder / 'copy_projection.pt', map_location='cpu',
                                                          weights_only=True))
         return model
