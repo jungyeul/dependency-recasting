@@ -1,4 +1,4 @@
-"""Shared Stanza POS tagging followed by tagged-Shift constrained TD/BU parsing."""
+"""Shared predicted-POS inputs and matched constrained/unconstrained TD/BU parsing."""
 import argparse,fcntl,json,os,sys
 from pathlib import Path
 from .common import ROOT,read_json,write_json,sha256,check_config
@@ -39,9 +39,28 @@ def ensure_tagged(spec):
         return data
 
 
-def main():
+def parser_arguments(spec, stanza, device):
+    """Both conditions obtain their entire neural protocol from this same spec."""
+    cfg=spec['parser']
+    if cfg['seed']!=1111 or cfg['epochs']!=10 or cfg['epoch_size']!=0:
+        raise ValueError('Expected the seed-1111 ten-complete-pass specification; select other seeds explicitly')
+    if not cfg.get('full_transformer_finetuning',True):
+        raise ValueError('This comparison requires full transformer fine-tuning')
+    args=argparse.Namespace(stanza=stanza,lang=spec['lang'],device=device,bert_model=spec['transformer'],
+        bert_finetune=True,bert_learning_rate=cfg['transformer_learning_rate'],epochs=cfg['epochs'],epoch_size=cfg['epoch_size'],
+        batch_size=cfg['batch_size'],eval_batch_size=cfg['eval_batch_size'],hidden_size=cfg['hidden_size'],learning_rate=cfg['learning_rate'])
+    resources=['--no_retag']
+    for key,flag in [('pretrain','--wordvec_pretrain_file'),('forward_charlm','--charlm_forward_file'),('backward_charlm','--charlm_backward_file')]:
+        if spec['resources'].get(key):resources+=[flag,spec['resources'][key]]
+    return args,resources
+
+
+def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--spec',type=Path,required=True)
+    p.add_argument('--condition',choices=['constrained','unconstrained'],default='constrained')
+    p.add_argument('--systems',nargs='+',choices=['bu','td'],default=['bu','td'])
+    p.add_argument('--seeds',nargs='+',type=int,help='Explicit parser seeds; the shared POS tagger stays frozen')
     p.add_argument('--stage',choices=['prepare','pos','bu','td','all'],default='all')
     p.add_argument('--dataset');p.add_argument('--lang')
     p.add_argument('--shared-pos-cache',type=Path)
@@ -50,7 +69,7 @@ def main():
     p.add_argument('--pretrain',type=Path);p.add_argument('--charlm-forward',type=Path);p.add_argument('--charlm-backward',type=Path)
     p.add_argument('--stanza',type=Path,default=ROOT.parent/'stanza')
     p.add_argument('--device',default='cuda:0');p.add_argument('--memory-gib',type=float)
-    a=p.parse_args()
+    a=p.parse_args(argv)
     sys.path.insert(0,str(a.stanza.resolve()))
     if a.stage=='prepare':
         if not all(getattr(a,k) for k in ['dataset','lang','train','dev','test','out','bert_model','pretrain']):
@@ -68,36 +87,41 @@ def main():
         check_config(a.spec,spec);return
     spec=read_json(a.spec);out=Path(spec['out']);out.mkdir(parents=True,exist_ok=True)
 
-    if a.stage in ['pos','all']:
+    if a.stage in ['pos','all'] and not (out/'pos/ready.json').exists():
         if spec.get('shared_pos_cache'):
             command=['-m','pipeline.import_pos','--spec',a.spec,'--source',spec['shared_pos_cache'],'--output',out/'pos']
         else:
             command=['-m','pipeline.shared_pos','--spec',a.spec,'--output',out/'pos','--device',a.device]
             if a.memory_gib:command+=['--memory-gib',a.memory_gib]
         runner.stage(command,out/'pos-training.log',argparse.Namespace(stanza=a.stanza))
-        if a.stage=='pos':return
     ensure_tagged(spec)
-    cfg=spec['parser']
-    if cfg['seed']!=1111 or cfg['epochs']!=10 or cfg['epoch_size']!=0:raise ValueError('Expected the authorized seed-1111 ten-complete-pass run')
-    args=argparse.Namespace(stanza=a.stanza,lang=spec['lang'],device=a.device,bert_model=spec['transformer'],
-        bert_finetune=True,bert_learning_rate=cfg['transformer_learning_rate'],epochs=10,epoch_size=0,
-        batch_size=cfg['batch_size'],eval_batch_size=cfg['eval_batch_size'],hidden_size=cfg['hidden_size'],learning_rate=cfg['learning_rate'])
-    resources=['--no_retag']
-    for key,flag in [('pretrain','--wordvec_pretrain_file'),('forward_charlm','--charlm_forward_file'),('backward_charlm','--charlm_backward_file')]:
-        if spec['resources'].get(key):resources+=[flag,spec['resources'][key]]
+    if a.stage=='pos':return
+    args,resources=parser_arguments(spec,a.stanza,a.device)
+    seeds=a.seeds or [spec['parser']['seed']]
+    if len(set(seeds))!=len(seeds) or any(not 0<=seed<2**32 for seed in seeds):p.error('Parser seeds must be distinct unsigned 32-bit integers')
+    if len(set(a.systems))!=len(a.systems):p.error('Select each traversal at most once')
+    native=('stanza.models.constituency.dependency_constrained_parser' if a.condition=='constrained'
+            else 'stanza.models.constituency_parser')
     original=runner.stage
     def bounded(command,log,args):
-        if command[:2]!=['-m','stanza.models.constituency.dependency_constrained_parser']:raise ValueError('Unexpected parser command')
-        new=['-m','pipeline.parser_entry']
+        if command[:2]!=['-m',native]:raise ValueError('Unexpected parser command')
+        new=['-m','pipeline.parser_entry','--condition',a.condition]
         if a.memory_gib:new+=['--memory-gib',a.memory_gib]
         original(new+['--']+command[2:],log,args)
     runner.stage=bounded
-    for system in (['bu','td'] if a.stage=='all' else [a.stage]):
-        leaf,common,scores=runner.train_parser(args,out,{s:Path(x) for s,x in spec['sources'].items()},'constrained',system,1111,resources,True)
-        gradient=read_json(leaf/'models/BERT_GRADIENT.json')
-        if not gradient.get('finite') or not gradient.get('nonzero'):raise ValueError('A nonzero finite transformer gradient was not recorded')
-        write_json(leaf/'COMPLETE.json',dict(status='complete',dataset=spec['dataset'],system=system,seed=1111,epochs=10,
-            pos_ready_sha256=sha256(out/'pos/ready.json'),tagged_inputs_sha256=sha256(out/'data/POS_INPUT.json'),
-            input='word and shared predicted POS',pos_prediction_actions=False,full_transformer_finetuning=True,scores=scores))
+    try:
+        for system in (a.systems if a.stage=='all' else [a.stage]):
+            for seed in seeds:
+                leaf=out/a.condition/system/f'seed_{seed}';leaf.mkdir(parents=True,exist_ok=True)
+                with (leaf/'.run.lock').open('a') as lock:
+                    try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    except BlockingIOError:raise ValueError(f'Another parser is using {leaf}') from None
+                    leaf,common,scores=runner.train_parser(args,out,{s:Path(x) for s,x in spec['sources'].items()},a.condition,system,seed,resources,True)
+                    gradient=read_json(leaf/'models/BERT_GRADIENT.json')
+                    if not gradient.get('finite') or not gradient.get('nonzero'):raise ValueError('A nonzero finite transformer gradient was not recorded')
+                    write_json(leaf/'COMPLETE.json',dict(status='complete',condition=a.condition,dataset=spec['dataset'],system=system,seed=seed,epochs=spec['parser']['epochs'],
+                        spec_sha256=sha256(a.spec),pos_ready_sha256=sha256(out/'pos/ready.json'),tagged_inputs_sha256=sha256(out/'data/POS_INPUT.json'),
+                        input='word and shared predicted POS',pos_prediction_actions=False,full_transformer_finetuning=True,decoding='greedy',scores=scores))
+    finally:runner.stage=original
 
 if __name__=='__main__':main()

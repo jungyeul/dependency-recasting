@@ -42,37 +42,41 @@ python -m pipeline.wordpos --stage td --spec runs/en_ewt.json --stanza /path/to/
 
 Pass `--charlm-forward` and `--charlm-backward` during preparation when the declared feature configuration includes them. `--stage all` runs the POS stage followed by BU and TD. The parser refuses smoke-test taggers, checks the shared cache hashes, and records a finite nonzero transformer-gradient check during actual training. The tagged-Shift models require fresh parser training; checkpoints from the earlier bare-word/POS-action experiments remain a separate condition.
 
-## Run an experiment
+## Run an aligned parser comparison
 
-Each invocation takes one treebank with separate train, dev, and test files in CoNLL-U format. Use a common output directory to reuse full-data constrained models in post-editing. Each selected parser runs independently for each seed. The default is TD and BU, seed 1111, and ten complete training passes (`--epoch-size 0`). Pass three seeds explicitly when reproducing the earlier three-seed experiments.
+Prepare and train POS once with the commands above, then use exactly the same specification for both conditions:
 
 ```sh
-# Constrained TD with one seed
-python -m pipeline constrained --lang en --systems td --seeds 1111 \
-  --train data/train.conllu --dev data/dev.conllu --test data/test.conllu --out runs/example
-
-# T5 DEPREL post-editing with pooled TD and BU predictions from all three seeds
-python -m pipeline postedit --lang en --systems td bu --seeds 1111 2222 3333 \
-  --train data/train.conllu --dev data/dev.conllu --test data/test.conllu --out runs/example
-
-# Unconstrained BU with automated repair and three explicitly requested seeds
-python -m pipeline unconstrained --lang en --systems bu --seeds 1111 2222 3333 \
-  --train data/train.conllu --dev data/dev.conllu --test data/test.conllu --out runs/example
+python -m pipeline constrained --spec runs/en_ewt.json --systems td bu
+python -m pipeline unconstrained --spec runs/en_ewt.json --systems td bu
 ```
 
-For PTB, add `--editor-pos xpos --lang en`; for CTB, use `--editor-pos xpos --lang zh-hans`, supplying their CoNLL-U splits. UD editors use predicted UPOS by default. `--editor-pos` changes only the editor's leaves and is independent of the parser's `--pos` setting. For one-seed UD experiments, pass `--seeds 1111`. Select only `td` or `bu` to train an editor from that system alone.
+For a single traversal, pass `--systems td` or `--systems bu`. The equivalent lower-level command is `python -m pipeline.wordpos --spec runs/en_ewt.json --condition unconstrained --stage bu`. Parser seeds default to 1111; pass `--seeds 1111 2222 3333` only for an explicitly requested three-seed comparison. All parser seeds and both conditions reuse the same frozen POS tagger and tagged train/dev/test files. Each SHIFT preserves its supplied word and predicted POS preterminal; no parsing action predicts POS.
 
-Run `python -m pipeline --help` for model and training options. Use `--prepare-only` to inspect the recast data without running Stanza. Models run sequentially. To restrict a run to physical GPU 2, set `CUDA_VISIBLE_DEVICES=2` and keep `--device cuda:0`; PyTorch numbers visible GPUs from zero.
+Both conditions use the specification's identical encoder, word vectors, character models, model dimensions, full transformer fine-tuning, learning rates, training and evaluation batches, static gold actions, teacher forcing, duplicate-sentence policy, seed, and complete-pass budget. The pinned Stanza version supplies the same optimizer, scheduler and dropout defaults. The standard setting is ten complete passes, training batch size four and evaluation batch size sixteen. The selected checkpoint maximizes development bracket F1. Test data do not select checkpoints.
 
-Rerunning the same command reuses completed parser stages and resumes interrupted parser training from its saved optimizer state. A completed T5 run is also reused. An already-started, incomplete tree-editor run is preserved and will not be overwritten; archive its editor directory before restarting, or use a new output directory.
+For a given traversal, the canonical action classes and static oracle are shared. Constrained decoding adds dependency head constraints; unconstrained decoding uses ordinary constituency transition legality. Both use greedy decoding with the same predicted-POS inputs and export settings. They share dependency recovery's PATH reversal and the official CoNLL-2018 UAS/LAS scorer, include punctuation, and count every failed sentence in the same full-split denominator. Unconstrained trees receive the original `fix_illformed` repair before dependency recovery; it establishes exactly one direct POS-tagged head per constituent. The original repair rules are retained, and raw outputs and repaired outputs are saved separately.
+
+With `--spec`, per-run data and model overrides are rejected: change the one shared specification if a controlled setting changes. The two conditions have separate checkpoint, log and prediction directories under `<spec.out>/constrained/` and `<spec.out>/unconstrained/`. Their completion records contain the same specification and POS-input checksums. Previously trained baselines using another POS setup or training protocol need fresh training for this comparison.
+
+Set `CORENLP_HOME` as in Setup, or pass `--corenlp` to the top-level command. Use `--stanza` for the external patched checkout and `--device cpu` for a small CPU diagnostic. The default device is `cuda:0`; physical GPU selection belongs in the execution environment. Rerunning a condition reuses its completed stages or compatible saved training state. Separate per-model locks permit the conditions and traversals to run in parallel without writing to the same checkpoint.
+
+The existing held-out post-editing workflow accepts raw CoNLL-U inputs:
+
+```sh
+python -m pipeline postedit --lang en --systems td bu --seeds 1111 \
+  --train data/train.conllu --dev data/dev.conllu --test data/test.conllu --out runs/editor
+```
+
+That historical workflow has its own half-split preparation and tagging settings. It is separate from the matched full-data parser comparison above. Raw-data constrained/unconstrained invocation is reserved for explicitly selected `--gold-pos` diagnostics; ordinary comparisons require the shared specification. For post-editing, choose UPOS for UD and XPOS for PTB/CTB with `--editor-pos`.
 
 ## Workflows and outputs
 
 - **Constrained.** Apply PATH pseudo-projectivization where needed and recast dependencies as surface-order constituency trees. Train with static-oracle actions and use dependency constraints during greedy decoding. Recover dependency arcs from completed predictions and reverse PATH encoding where possible.
-- **Unconstrained.** Train on the same recast targets and decode with ordinary constituency transition legality. Run the deterministic `fix_illformed` rules before dependency recovery. The experiments call this step “manual fixing.” It runs automatically.
+- **Unconstrained.** Train on the same recast targets and decode with ordinary constituency transition legality. Run the original deterministic `fix_illformed` rules before dependency recovery. The experiments call this step “manual fixing.” It runs automatically.
 - **Post-editing.** Split the training data in corpus order. Train an auxiliary constrained parser on the first half for each chosen system and seed, select on the original dev split, and decode the second half with beam width four. Pool all completed predictions to train one T5-base tree editor, with equal total weight for each system–seed group. Sources are predicted trees. Targets keep the source structure and POS sequence and replace DEPREL labels only on correct-head arcs; wrong-head arcs retain their source labels. Select the editor by mean dev LAS across the full-data parsers' beam-4 predictions, then evaluate their dev and test predictions.
 
-Look in `full/<condition>/<system>/seed_<seed>/` for model weights, run logs, bracketed predictions, recovered CoNLL-U, and UAS/LAS. A summary reports all selected runs, the mean, and sample standard deviation for each system and split. For a single seed, the sample standard deviation is undefined. Constrained beam-4 outputs are under each run's `beam4/` directory. `postedit/auxiliary/` contains first-half parser runs and second-half predictions. Tree-editor datasets, weights, and scores are under `postedit/tree_editor/<systems>__<seeds>/`.
+Matched parser runs are stored in `<spec.out>/<condition>/<system>/seed_<seed>/`, with model weights, run logs, raw bracketed predictions, repaired trees, recovered CoNLL-U, and UAS/LAS. The historical post-editing workflow retains its `full/<condition>/<system>/seed_<seed>/` layout. A summary reports all selected runs, the mean, and sample standard deviation for each system and split. For a single seed, the sample standard deviation is undefined. Constrained beam-4 outputs are under each run's `beam4/` directory. `postedit/auxiliary/` contains first-half parser runs and second-half predictions. Tree-editor datasets, weights, and scores are under `postedit/tree_editor/<systems>__<seeds>/`.
 
 The recovered CoNLL-U replaces basic HEAD and DEPREL and carries over the other input fields. Failed sentence indices are reported and missed sentences remain in the attachment-score denominator.
 
@@ -163,7 +167,7 @@ With the patched Stanza checkout and requirements installed, run
 python -m unittest discover -s tests -v
 ```
 
-The checks cover UD/Penn POS handling, fixed bracketing, unchanged heads including PATH recovery, word restoration, retention of wrong-head predictions, pooling, training-only vocabularies, and T5 copying, gradients, and model saving. The neural check creates a tiny local model and needs no downloaded T5 checkpoint.
+The checks cover shared parser commands and scoring denominators, supplied-POS SHIFT in both traversals, the original one-head repair, and matched neural losses, gradients and first optimizer updates with and without dependency masks. They also cover UD/Penn POS handling, fixed bracketing, unchanged heads including PATH recovery, word restoration, retention of wrong-head predictions, pooling, training-only vocabularies, and T5 copying, gradients, and model saving. The neural check creates a tiny local model and needs no downloaded T5 checkpoint.
 
 ## Third-party code
 

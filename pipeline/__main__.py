@@ -18,13 +18,15 @@ SCHEMES = {'td': 'CANONICAL_TOP_DOWN', 'bu': 'CANONICAL_BOTTOM_UP'}
 BERT = {'en': 'google-bert/bert-large-cased', 'zh-hans': 'google-bert/bert-base-chinese'}
 
 
-def arguments():
+def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('workflow', choices=('constrained', 'unconstrained', 'postedit'))
+    parser.add_argument('--spec',type=Path,help='Shared POS-first specification for a matched parser comparison')
+    parser.add_argument('--memory-gib',type=float,help='Optional per-process CUDA ceiling with --spec')
     for split in SPLITS:
-        parser.add_argument('--' + split, type=Path, required=True, help=f'{split} CoNLL-U file')
-    parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--lang', required=True, help='Stanza language code, e.g. en or zh-hans')
+        parser.add_argument('--' + split, type=Path, help=f'{split} CoNLL-U file')
+    parser.add_argument('--out', type=Path)
+    parser.add_argument('--lang', help='Stanza language code, e.g. en or zh-hans')
     parser.add_argument('--systems', nargs='+', choices=SCHEMES, default=['td', 'bu'])
     parser.add_argument('--seeds', nargs='+', type=int, default=[1111], metavar='SEED')
     parser.add_argument('--stanza', type=Path, default=ROOT.parent / 'stanza',
@@ -45,8 +47,8 @@ def arguments():
     parser.add_argument('--bert-learning-rate', type=float, default=2e-5)
     parser.add_argument('--epochs', type=int, default=10)
     parser.add_argument('--epoch-size', type=int, default=0, help='0 uses the whole training split')
-    parser.add_argument('--batch-size', type=int, default=16)
-    parser.add_argument('--eval-batch-size', type=int, default=32)
+    parser.add_argument('--batch-size', type=int, default=4)
+    parser.add_argument('--eval-batch-size', type=int, default=16)
     parser.add_argument('--hidden-size', type=int, default=256)
     parser.add_argument('--learning-rate', type=float, default=0.001)
     parser.add_argument('--editor-format', choices=('trees', 'relations'), default='trees',
@@ -58,7 +60,24 @@ def arguments():
     parser.add_argument('--editor-epochs', type=int, default=20)
     parser.add_argument('--editor-seed', type=int, default=1111)
     parser.add_argument('--prepare-only', action='store_true', help='Prepare recast datasets without training')
-    args = parser.parse_args()
+    raw=list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(raw)
+    if args.spec is not None:
+        if args.workflow=='postedit':parser.error('--spec selects a full-parser comparison; the held-out post-editing pipeline has separate inputs')
+        allowed={'--spec','--stanza','--systems','--seeds','--device','--memory-gib','--corenlp'}
+        extra={x.split('=',1)[0] for x in raw if x.startswith('--')}-allowed
+        if extra:parser.error('With --spec, data and training settings come from that shared file; remove '+', '.join(sorted(extra)))
+        args.spec=args.spec.expanduser().resolve();args.stanza=args.stanza.expanduser().resolve()
+        if not args.spec.is_file():parser.error('Shared specification does not exist: '+str(args.spec))
+        if len(set(args.systems))!=len(args.systems) or len(set(args.seeds))!=len(args.seeds):parser.error('Select each system and seed at most once')
+        if any(not 0<=seed<2**32 for seed in args.seeds):parser.error('Seeds must be unsigned 32-bit integers')
+        if args.memory_gib is not None and args.memory_gib<=0:parser.error('The CUDA ceiling must be positive')
+        if args.corenlp is not None:args.corenlp=Path(args.corenlp).expanduser().resolve()
+        return args
+    if args.workflow in ('constrained','unconstrained') and not args.gold_pos:
+        parser.error('Use --spec from the POS-first preparation for constrained/unconstrained comparisons; both conditions must share tagged inputs and training settings')
+    missing=[name for name in (*SPLITS,'out','lang') if getattr(args,name) is None]
+    if missing:parser.error('Missing '+', '.join('--'+name for name in missing))
 
     if len(set(args.systems)) != len(args.systems) or len(set(args.seeds)) != len(args.seeds):
         parser.error('Select each system and seed at most once')
@@ -221,7 +240,7 @@ def train_parser(args, directory, sources, condition, system, seed, resources, e
                        '--predict_file', split, '--predict_output_gold_tags'], leaf / 'logs' / f'{split}.log', args)
                 result = evaluate_predictions(sources[split], predictions / f'{split}.pred.mrg', metrics.parent, split,
                                               recover_without_fixing if constrained else None,
-                                              allow_incomplete=constrained)
+                                              allow_incomplete=True)
                 if constrained and (result['valid_percent'] not in (None, 100) or result['ua_arcs']):
                     raise RuntimeError('A constrained prediction failed validity checks')
                 write_json(complete, {'metrics_sha256': sha256(metrics)})
@@ -311,6 +330,14 @@ def execute(args):
 
 def main():
     args = arguments()
+    if args.spec is not None:
+        from .wordpos import main as shared_parser
+        if args.corenlp is not None:os.environ['CORENLP_HOME']=str(args.corenlp)
+        command=['--spec',str(args.spec),'--condition',args.workflow,'--stage','all',
+                 '--stanza',str(args.stanza),'--device',args.device,'--systems',*args.systems,
+                 '--seeds',*map(str,args.seeds)]
+        if args.memory_gib is not None:command+=['--memory-gib',str(args.memory_gib)]
+        return shared_parser(command)
     args.out.mkdir(parents=True, exist_ok=True)
     try:
         with (args.out / '.lock').open('a') as lock:
