@@ -13,3 +13,4 @@ saved_models/
 *.conll
 *.mrg
 *.jsonl
+._*

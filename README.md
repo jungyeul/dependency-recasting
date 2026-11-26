@@ -20,6 +20,51 @@ export CORENLP_HOME=/path/to/stanford-corenlp
 
 For an existing checkout at that revision, apply the patch once and pass `--stanza /path/to/stanza` if it is elsewhere. The pipeline resolves the language's Stanza vector and character models and uses Stanza's POS tagger by default. Use `--resources` for a different model cache, `--pretrain` for a local Stanza embedding file, and `--gold-pos` to keep the input tags. The default transformer is BERT large cased for English, BERT base Chinese for Simplified Chinese, and XLM-R base for other languages. Full transformer fine-tuning is enabled by default, with transformer learning rate `2e-5`. Override the encoder with `--bert-model`. The language code follows Stanza, for example `en` or `zh-hans`.
 
+The verified experiment environment used Python 3.10.12, PyTorch 2.14.1+cu130, Transformers 4.57.6, and the patched Stanza 1.14.0 checkout above. The code declares compatible minimum requirements in `requirements.txt`; use these recorded versions when matching the experiment environment. The pretrained model snapshots were:
+
+| Role | Hugging Face model | Revision |
+| --- | --- | --- |
+| Nine UD parser encoders and newly trained POS encoders | `FacebookAI/xlm-roberta-base` | `e73636d4f797dec63c3081bb6ed5c7b0bb3f2089` |
+| PTB parser encoder | `google-bert/bert-large-cased` | `06fa25dc1b6e034e91607fd67c247051ccaeff65` |
+| UA labeler | `t5-base` | `a9723ea7f1b39c1eae772870f3b547bf6ef7e6c1` |
+
+Download these revisions with `huggingface_hub.snapshot_download(repo_id=..., revision=...)` and pass the returned local directories to `--bert-model` or `--model`. This also supports offline runs without depending on a model-name alias in the cache. PTB reuses the frozen POS checkpoint and predictions from the shared Penn POS experiment through `--shared-pos-cache`; its POS encoder is independent of its parser encoder.
+
+## Prepare the data
+
+Provide the original train, development, and test splits as UTF-8, ten-column CoNLL-U files. Keep their sentence order and supplied word boundaries. Parsing uses integer-ID basic dependency words; multiword-token and empty-node rows are not parser tokens. Each sentence must have contiguous word IDs, valid basic HEAD/DEPREL annotations, and exactly one root. PTB likewise enters this pipeline as dependency CoNLL-U. Obtaining the licensed corpora is separate from this repository.
+
+The preparation command below validates the trees, applies PATH pseudo-projectivization where necessary, and recasts each dependency tree as a surface-order constituency tree with one POS-tagged lexical head per projection. It uses XPOS, falling back to UPOS and then `X` if the tag is missing. It preserves duplicate sentences and does not shuffle, filter by length, or merge the supplied splits.
+
+```sh
+python -m pipeline.wordpos --stage prepare --spec runs/en_ewt.json \
+  --dataset en_ewt --lang en --train data/train.conllu \
+  --dev data/dev.conllu --test data/test.conllu --out runs/en_ewt \
+  --bert-model /path/to/xlm-roberta-base-snapshot \
+  --pretrain /path/to/stanza_resources/en/pretrain/conll17.pt \
+  --charlm-forward /path/to/stanza_resources/en/forward_charlm/1billion.pt \
+  --charlm-backward /path/to/stanza_resources/en/backward_charlm/1billion.pt
+```
+
+This writes the shared specification `runs/en_ewt.json` and `runs/en_ewt/gold_data/{train,dev,test}.mrg`, the corresponding `*.projective.conllu` files, dependency constraints, and preparation counts/checksums. The POS stage then produces one frozen checkpoint and cached predictions, and `data/{train,dev,test}.mrg` contains the predicted-POS inputs shared by every parser condition. Preparation code, settings, and commands are versioned; corpus files, generated splits/pairs, caches, and weights are ignored by Git.
+
+Repeat preparation with the appropriate dataset identifier, language code, split paths, and pretrained resources. The current comparison uses the following Stanza resource packages; a dash means to omit both character-model arguments. Forward and backward models use their respective resource directories.
+
+| Dataset | Language | Pretrain package | Forward/backward character package |
+| --- | --- | --- | --- |
+| `grc_perseus` | `grc` | `conll17` | — |
+| `en_ewt` | `en` | `conll17` | `1billion` |
+| `fi_tdt` | `fi` | `conll17` | `conll17` |
+| `fr_gsd` | `fr` | `conll17` | `newswiki` |
+| `he_htb` | `he` | `conll17` | `oscar` |
+| `ru_gsd` | `ru` | `conll17` | `newswiki` |
+| `ta_ttb` | `ta` | `fasttextwiki` | — |
+| `ug_udt` | `ug` | `conll17` | — |
+| `wo_wtb` | `wo` | `fasttextwiki` | — |
+| `en_penn` | `en` | `conll17` | `1billion` |
+
+For PTB, replace the encoder with the pinned BERT-large-cased snapshot and add `--shared-pos-cache /path/to/completed/penn-pos-cache`. The active comparison contains these nine UD treebanks and PTB; CTB support belongs to earlier experiments.
+
 ## POS-first fine-tuned parsing
 
 For new controlled runs, train a separate Stanza POS tagger first. Its selected checkpoint retags train, dev and test from words only; training-set retagging is in-sample. BU and TD share that frozen tagger and the exact cached tagged trees. SHIFT carries the supplied `(word, predicted POS)` preterminal. The parser action inventory contains phrase/dependency labels and ROOT, with no POS-prediction actions. Unknown supplied tags retain their labels and use the unknown tag embedding.
@@ -31,16 +76,12 @@ The POS stage uses seed 1111, at most 50,000 updates, evaluation every 100 updat
 The fresh parser comparison uses seed 1111 and ten complete passes per system, including duplicate training sentences. Both parsers independently fine-tune the same pretrained encoder. Parser learning rate is `0.001`, transformer learning rate is `0.00002`, batch size is four, hidden size is 256, and dynamic-oracle sampling and multistage training are disabled. Development bracket F1 selects the parser checkpoint. Use XLM-R base for the UD comparison and BERT-large-cased for PTB; supply the corresponding cached transformer directory to reproduce an exact model revision.
 
 ```sh
-python -m pipeline.wordpos --stage prepare --spec runs/en_ewt.json \
-  --dataset en_ewt --lang en --train data/train.conllu \
-  --dev data/dev.conllu --test data/test.conllu --out runs/en_ewt \
-  --bert-model FacebookAI/xlm-roberta-base --pretrain /path/to/en/pretrain/conll17.pt
 python -m pipeline.wordpos --stage pos --spec runs/en_ewt.json --stanza /path/to/stanza
 python -m pipeline.wordpos --stage bu --spec runs/en_ewt.json --stanza /path/to/stanza
 python -m pipeline.wordpos --stage td --spec runs/en_ewt.json --stanza /path/to/stanza
 ```
 
-Pass `--charlm-forward` and `--charlm-backward` during preparation when the declared feature configuration includes them. `--stage all` runs the POS stage followed by BU and TD. The parser refuses smoke-test taggers, checks the shared cache hashes, and records a finite nonzero transformer-gradient check during actual training. The tagged-Shift models require fresh parser training; checkpoints from the earlier bare-word/POS-action experiments remain a separate condition.
+`--stage all` runs the POS stage followed by BU and TD. The parser refuses smoke-test taggers, checks the shared cache hashes, and records a finite nonzero transformer-gradient check during actual training. The tagged-Shift models require fresh parser training; checkpoints from the earlier bare-word/POS-action experiments remain a separate condition.
 
 ## Run an aligned parser comparison
 
@@ -134,22 +175,38 @@ The known `dep` label remains unchanged even if another gold label would be pref
 Wait for a dataset's full-data unconstrained BU and TD models to finish. Split its training sentences in their original order. Train fresh seed-1111 BU and TD models on the first half for ten complete passes, and obtain beam-4 predictions on the second half. Both half parsers reuse the same frozen full-data POS checkpoint and cached tags. Thus the second half is held out from syntactic-parser training; upstream POS supervision is reused. Apply the unchanged original fixing rules, pool the two held-out prediction groups, and train one dataset-specific UA model. With one seed the pool contains `2 * ceil(N/2)` available pairs before failed predictions; only root-compatible UA-bearing rows update T5. Full-model beam-4 development/test predictions supply model selection and final evaluation. Compare UA labeling against these same repaired beam-4 baselines.
 
 ```sh
-python -m pipeline.ua_pipeline --spec runs/en_ewt.json --output runs/ua/en_ewt \
-  --stanza /path/to/patched/stanza --stage prepare
-# Run aux-bu and aux-td, then full-bu and full-td, using the same arguments.
-python -m pipeline.ua_pipeline --spec runs/en_ewt.json --output runs/ua/en_ewt \
-  --stanza /path/to/patched/stanza --stage editor-prepare
-python -m pipeline.ua_pipeline --spec runs/en_ewt.json --output runs/ua/en_ewt \
-  --stanza /path/to/patched/stanza --stage editor
+for ua_stage in prepare aux-bu aux-td full-bu full-td editor-prepare editor; do
+  python -m pipeline.ua_pipeline --spec runs/en_ewt.json --output runs/ua/en_ewt \
+    --stanza /path/to/patched/stanza --resources /path/to/stanza_resources \
+    --model /path/to/t5-base-snapshot --stage "$ua_stage" || break
+done
 ```
+
+`prepare` writes the ordered first/second-half dependency splits and matching gold and frozen predicted-POS trees. `aux-bu` and `aux-td` train on the first half and decode the second half. `full-bu` and `full-td` reuse the completed full-data models to decode development/test; they do not retrain them. `editor-prepare` creates `editor-manifest.json`, `editor/{train,dev,test}.jsonl`, and the filtered UA training pairs. Inspect these files before the final `editor` command if desired. The UA source/target example above is synthetic; actual pairs are generated locally from predictions and gold annotations. For UD, the editor reuses matching cached predicted UPOS when supplied through `--old-upos`, or obtains them from Stanza's pretrained default POS package using words only. These UPOS predictions are shared by BU/TD. PTB keeps its supplied predicted XPOS.
 
 The editor uses seed 1111, at most 20 epochs, patience three, batch size two, eight accumulation steps, and learning rate `5e-5`. The earliest highest mean development LAS across BU/TD selects the model. Data manifests record actual counts, UA slots and exclusions. A zero-supervision dataset receives an explicit `NO_UA_SUPERVISION.json` record. An interrupted editor is preserved rather than overwritten. Parser training resumes from compatible saved state.
 
-For a generic UA labeler, provide a JSON list of the nine dataset-specific `editor-manifest.json` paths, then run:
+For a generic UA labeler, save the following JSON list as `nine-ud-ua-manifests.json` after preparing the nine datasets:
+
+```json
+[
+  "runs/ua/grc_perseus/editor-manifest.json",
+  "runs/ua/en_ewt/editor-manifest.json",
+  "runs/ua/fi_tdt/editor-manifest.json",
+  "runs/ua/fr_gsd/editor-manifest.json",
+  "runs/ua/he_htb/editor-manifest.json",
+  "runs/ua/ru_gsd/editor-manifest.json",
+  "runs/ua/ta_ttb/editor-manifest.json",
+  "runs/ua/ug_udt/editor-manifest.json",
+  "runs/ua/wo_wtb/editor-manifest.json"
+]
+```
+
+Then run:
 
 ```sh
 python -m pipeline.ua_editor --generic nine-ud-ua-manifests.json \
-  --output runs/ua/generic_upos/editor
+  --output runs/ua/generic_upos/editor --model /path/to/t5-base-snapshot
 ```
 
 This pools the same nine UPOS datasets with equal loss weight per language and equal weight across its available parser groups. Selection uses equally weighted mean development LAS across languages and BU/TD. Generic training can begin as soon as all nine datasets are prepared; it does not require completed dataset-specific T5 models. PTB is kept separate. Generic training inputs are saved as `train.jsonl`; corpora and generated datasets stay outside Git.
@@ -177,7 +234,7 @@ Prepare the language-specific UPOS datasets first. A manifest lists their editor
 Save the manifest locally, for example as `ud-editors.json`, then run
 
 ```sh
-CUDA_VISIBLE_DEVICES=2 python -m pipeline.generic_tree_editor \
+python -m pipeline.generic_tree_editor \
   --datasets ud-editors.json --output runs/generic_upos/editor \
   --systems td bu --seeds 1111 --device cuda:0
 ```
