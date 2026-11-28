@@ -89,6 +89,7 @@ def main():
     parser.add_argument('--splits', nargs='+', choices=('dev', 'test'), required=True)
     parser.add_argument('--gold-files', nargs='+', type=Path, required=True)
     parser.add_argument('--condition', choices=('constrained', 'unconstrained'), default='constrained')
+    parser.add_argument('--bert-model', type=Path, help='Relocated copy of the SAME pretrained encoder/tokenizer snapshot')
     parser.add_argument('--pretagged', action='store_true', help='Inputs already contain the frozen predicted POS tags')
     parser.add_argument('native', nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -98,8 +99,15 @@ def main():
     resources = {key: settings[key] for key in ('device', 'wordvec_pretrain_file',
                                                 'charlm_forward_file', 'charlm_backward_file')}
     cache = tagger[0].foundation_cache if tagger else None
-    trainer = Trainer.load(str(args.checkpoint), args=resources, foundation_cache=cache)
-    model = trainer.model.eval()
+    if args.bert_model:
+        saved = torch.load(args.checkpoint, map_location='cpu', weights_only=True)
+        params = dict(saved['params']); params['config'] = dict(params['config'])
+        params['config']['bert_model'] = str(args.bert_model.resolve())
+        model = Trainer.model_from_params(params, saved.get('bert_lora'), resources, cache).eval()
+        del params, saved
+    else:
+        trainer = Trainer.load(str(args.checkpoint), args=resources, foundation_cache=cache)
+        model = trainer.model.eval()
     spec = read_json(args.prepared / 'dependency_constraints.json')
     if args.condition == 'constrained':
         if model.args.get('dependency_constraint_config') != spec:

@@ -1,6 +1,39 @@
 # Recasting dependency parsing as constituency parsing
 
-This repository runs canonical top-down (TD) and bottom-up (BU) parsers on dependencies recast as constituency trees. It includes data conversion, parser training, decoding, dependency recovery and evaluation, and T5 DEPREL post-editing with fixed structures for UD, PTB, and CTB. Supply your own CoNLL-U splits and model resources.
+This repository runs canonical top-down (TD) and bottom-up (BU) parsers on dependencies recast as constituency trees. It includes data conversion, parser training, decoding, dependency recovery and evaluation, and T5 DEPREL post-editing with fixed structures. The documented comparison covers nine UD treebanks and PTB. Supply your own CoNLL-U splits and model resources; no datasets or weights are distributed in Git.
+
+## Approach and reproduction
+
+The parser recasts dependency trees as non-binary constituency trees, predicts them
+with canonical top-down or bottom-up actions, and recovers dependency arcs. The
+constrained and unconstrained variants share data, predicted POS, neural settings
+and training conditions. Constrained decoding enforces headedness; unconstrained
+outputs can be evaluated raw or after deterministic repair. Optional T5 models
+correct relation labels or label only previously unlabeled arcs, keeping structure
+fixed. See [Approach](docs/approach.md).
+
+Reproduction has three stages: prepare one shared upstream dataset/POS bundle per
+treebank, train the syntactic parsers, then optionally train relation editors from
+held-out parser predictions. See [Shared dataset preparation](docs/shared-data.md)
+and [Workflow layout](docs/workflows.md). All paths are supplied by the caller.
+Git contains method code, settings, commands and synthetic tests; datasets, weights,
+predictions, caches and execution records are excluded.
+
+For an existing shared bundle, create a fresh parser workspace without retraining
+or rerunning POS:
+
+```sh
+python -m pipeline.shared_data attach \
+  --bundle shared/nine-u-dependencies --corpus en_ewt \
+  --spec runs/en_ewt.json --out runs/en_ewt
+python -m pipeline.shared_data attach \
+  --bundle shared/penn-treebanks/ptb --corpus en_penn \
+  --spec runs/en_penn.json --out runs/en_penn
+```
+
+The default parser condition is full transformer fine-tuning, seed 1111 and ten
+complete passes. Keep each editor comparison attached to its matching initial
+parser predictions, POS settings and decoding/repair condition.
 
 ## Setup
 
@@ -26,11 +59,17 @@ The verified experiment environment used Python 3.10.12, PyTorch 2.14.1+cu130, T
 | --- | --- | --- |
 | Nine UD parser encoders and newly trained POS encoders | `FacebookAI/xlm-roberta-base` | `e73636d4f797dec63c3081bb6ed5c7b0bb3f2089` |
 | PTB parser encoder | `google-bert/bert-large-cased` | `06fa25dc1b6e034e91607fd67c247051ccaeff65` |
+| PTB frozen POS encoder | `google/electra-large-discriminator` | `c13c3df7efadc2162f42588bd28eb4e187d602a5` |
 | UA labeler | `t5-base` | `a9723ea7f1b39c1eae772870f3b547bf6ef7e6c1` |
 
 Download these revisions with `huggingface_hub.snapshot_download(repo_id=..., revision=...)` and pass the returned local directories to `--bert-model` or `--model`. This also supports offline runs without depending on a model-name alias in the cache. PTB reuses the frozen POS checkpoint and predictions from the shared Penn POS experiment through `--shared-pos-cache`; its POS encoder is independent of its parser encoder.
 
 ## Prepare the data
+
+If shared folders are already prepared, use `pipeline.shared_data attach` above.
+The following steps build a fresh POS-first workspace from supplied source splits.
+After its POS stage, `pipeline.shared_data export` packages it for reuse;
+see the [shared-data guide](docs/shared-data.md) for both UD and PTB commands.
 
 Provide the original train, development, and test splits as UTF-8, ten-column CoNLL-U files. Keep their sentence order and supplied word boundaries. Parsing uses integer-ID basic dependency words; multiword-token and empty-node rows are not parser tokens. Each sentence must have contiguous word IDs, valid basic HEAD/DEPREL annotations, and exactly one root. PTB likewise enters this pipeline as dependency CoNLL-U. Obtaining the licensed corpora is separate from this repository.
 
@@ -193,6 +232,16 @@ Prepared `train.jsonl`, `dev.jsonl`, and `test.jsonl` files contain the exact so
 
 The previous query/KEEP editor is available explicitly through `--editor-format relations`. Its targets and training filters differ from the tree editor described above.
 
+## Original/new T5, penalties and selectors
+
+The original editor keeps every source/target occurrence. The new editor keeps
+each exact identity pair once while retaining every nonidentity occurrence. Generic
+UD training retains equal total weight per language. Edit penalties adjust frozen
+T5 decoding scores; KEEP/REPLACE selectors learn to accept or reject its proposals.
+They all preserve brackets, POS and dependency heads. PTB has its own XPOS/UPOS
+experiments, without a generic PTB model. The original/new editor and all alternative
+commands are in [Constrained editor variants](docs/constrained-editors.md).
+
 ## Unconstrained UA labeler
 
 The UA labeler uses the same POS-only paired-bracket format and T5-base settings as the relation editor. It can replace only a source `UA` label. Every other relation, every bracket, every word and POS position, the root, and PATH markers are fixed. UD uses predicted UPOS in the encoder; PTB uses XPOS. Original parser POS tags are restored in saved output trees. No words or position-ID tokens enter T5. The active comparison covers the nine UD treebanks and PTB.
@@ -290,7 +339,7 @@ With the patched Stanza checkout and requirements installed, run
 python -m unittest discover -s tests -v
 ```
 
-The checks cover shared parser commands and scoring denominators, supplied-POS SHIFT in both traversals, the original one-head repair, and matched neural losses, gradients and first optimizer updates with and without dependency masks. They also cover UD/Penn POS handling, fixed bracketing, unchanged heads including PATH recovery, word restoration, retention of wrong-head predictions, pooling, training-only vocabularies, and T5 copying, gradients, and model saving. The neural check creates a tiny local model and needs no downloaded T5 checkpoint.
+The checks cover shared parser commands and scoring denominators, supplied-POS SHIFT in both traversals, the original one-head repair, and matched neural losses, gradients and first optimizer updates with and without dependency masks. They also cover UD/Penn POS handling, fixed bracketing, unchanged heads including PATH recovery, word restoration, retention of wrong-head predictions, pooling, training-only vocabularies, and T5 copying, gradients, and model saving. The neural check creates a tiny local model and needs no downloaded T5 checkpoint. Shared-data checks cover alignment, masking, immutable gold files, reusable POS inputs, and artifact hashes; editor checks cover identity-once weighting and penalty/selector invariants.
 
 ## Third-party code
 

@@ -40,3 +40,18 @@ def describe(values):
     return {'mean': statistics.mean(values),
             'sample_sd': statistics.stdev(values) if len(values) > 1 else None,
             'n': len(values)}
+
+
+def configure_device(device, memory_gib=None):
+    """Select an inference device; physical GPU placement belongs to the caller."""
+    import torch
+    selected = torch.device(device)
+    if selected.type == 'cuda':
+        torch.cuda.set_device(selected)
+        if memory_gib is not None:
+            total = torch.cuda.get_device_properties(selected).total_memory
+            fraction = memory_gib * 1024**3 / total
+            if not 0 < fraction <= 1:
+                raise ValueError('The optional CUDA memory limit must fit the selected device')
+            torch.cuda.set_per_process_memory_fraction(fraction, selected)
+    return str(selected)

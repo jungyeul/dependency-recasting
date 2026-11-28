@@ -14,3 +14,20 @@ saved_models/
 *.mrg
 *.jsonl
 ._*
+
+# Private shared bundles and retained experiment archives (including metadata).
+/nine-u-dependencies/
+/penn-treebanks/
+/constrained-recasting/
+/unconstrained-recasting/
+/shared/
+/datasets/
+/models/
+/resources/
+*.bin
+*.pth
+*.ckpt
+*.npy
+*.npz
+*.arrow
+*.parquet
