@@ -121,6 +121,38 @@ Matched parser runs are stored in `<spec.out>/<condition>/<system>/seed_<seed>/`
 
 The recovered CoNLL-U replaces basic HEAD and DEPREL and carries over the other input fields. Failed sentence indices are reported and missed sentences remain in the attachment-score denominator.
 
+Beam-4 test decoding reuses the selected model and cached predicted POS inputs; it does not retrain either component. With the patched Stanza installation from Setup, run, for example:
+
+```sh
+python -m pipeline.beam --condition constrained --pretagged \
+  --checkpoint runs/en_ewt/constrained/bu/seed_1111/models/best.pt \
+  --prepared runs/en_ewt/data \
+  --output runs/en_ewt/constrained/bu/seed_1111/beam4 \
+  --splits test --gold-files data/test.conllu -- \
+  --lang en --shorthand en_recast_bu --transition_scheme CANONICAL_BOTTOM_UP \
+  --seed 1111 --device cuda:0 --eval_batch_size 16 --no_retag \
+  --wordvec_pretrain_file /path/to/stanza_resources/en/pretrain/conll17.pt \
+  --charlm_forward_file /path/to/stanza_resources/en/forward_charlm/1billion.pt \
+  --charlm_backward_file /path/to/stanza_resources/en/backward_charlm/1billion.pt
+```
+
+Use `CANONICAL_TOP_DOWN` and the `td` model/output directories for TD. For unconstrained parsing, change `--condition` and both model/output directories to `unconstrained`. Use the same resources declared in the shared specification. Beam outputs retain the original, unrepaired trees as `test.pred.mrg`; unconstrained dependency metrics from this decoding command apply the original fixing rules. The commands below obtain both unrepaired and repaired scores from those same trees.
+
+To score saved unconstrained trees before and after repair, use the same raw predictions for both commands:
+
+```sh
+python -m pipeline.evaluate --mode unconstrained-raw --split test \
+  --gold data/test.conllu \
+  --predictions runs/en_ewt/unconstrained/bu/seed_1111/beam4/test.pred.mrg \
+  --output runs/en_ewt/unconstrained/bu/seed_1111/beam4_raw
+python -m pipeline.evaluate --mode unconstrained-fixed --split test \
+  --gold data/test.conllu \
+  --predictions runs/en_ewt/unconstrained/bu/seed_1111/beam4/test.pred.mrg \
+  --output runs/en_ewt/unconstrained/bu/seed_1111/beam4_fixed
+```
+
+Raw evaluation applies strict dependency-tree validation and no repair. Malformed trees are discarded from recovered outputs, and every token in a discarded or failed sentence contributes zero correct attachments in the full test denominator. The fixed condition applies the original deterministic `fix_illformed` function before recovery. Both include punctuation. Use `--mode constrained` for strict evaluation of constrained outputs without repair; an invalid completed constrained tree raises an error. These are initial parser scores and do not apply T5, selectors, or edit penalties.
+
 ## DEPREL post-editing
 
 The paired-bracket label editor is the default for UD, PTB, and CTB; `--editor-format trees` selects it explicitly. Use UPOS for UD and XPOS for PTB/CTB. Both sides contain only POS tags and matching opening and closing dependency labels. The lowercase `root` projection is the outer node. There are no words, position tokens, or uppercase `ROOT` wrapper in T5 inputs or targets.

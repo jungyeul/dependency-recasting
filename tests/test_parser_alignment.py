@@ -6,7 +6,8 @@ from unittest.mock import patch
 from pipeline import __main__ as runner
 from pipeline.wordpos import parser_arguments
 from pipeline.common import write_json
-from pipeline.data import read_tree,recover_tree,preterminals
+from pipeline.data import read_tree,recover_tree,preterminals,evaluate_predictions
+from pipeline.constraints import recover_without_fixing
 from pipeline.path import parse_conllu
 from stanza.models.constituency.base_model import SimpleModel
 from stanza.models.constituency.parse_transitions import TransitionScheme
@@ -37,6 +38,37 @@ def protocol(command):
 
 
 class MatchedConditions(unittest.TestCase):
+    def test_malformed_sentences_use_token_denominator_not_sentence_average(self):
+        short='1\tShort\t_\tNOUN\tNN\t_\t0\troot\t_\t_\n\n'
+        malformed='(ROOT (root (dep (NN Short))))'
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);gold=root/'test.conllu';predicted=root/'test.pred.mrg'
+            gold.write_text(CONLLU+short);predicted.write_text(TREE+'\n'+malformed+'\n')
+            value=evaluate_predictions(gold,predicted,root/'raw','test',recover_without_fixing,
+                                       allow_incomplete=True,discard_malformed=True)
+            self.assertEqual((value['uas'],value['las']),(80.0,80.0))
+            self.assertEqual(value['tokens'],5)
+            self.assertEqual(value['malformed_sentence_indices'],[2])
+
+    def test_unrepaired_malformed_and_missing_sentences_score_zero(self):
+        malformed='(ROOT (root (NNP Ms.) (NNP Haag) (VBZ plays) (NNP Elianti)))'
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);gold=root/'test.conllu';predicted=root/'test.pred.mrg'
+            gold.write_text(CONLLU*3);predicted.write_text(TREE+'\n'+malformed+'\n\n')
+            with patch('pipeline.repair.fix_illformed',side_effect=AssertionError('Raw scoring cannot repair')):
+                value=evaluate_predictions(gold,predicted,root/'raw','test',recover_without_fixing,
+                                           allow_incomplete=True,discard_malformed=True)
+            self.assertAlmostEqual(value['uas'],100/3)
+            self.assertAlmostEqual(value['las'],100/3)
+            self.assertEqual(value['tokens'],12)
+            self.assertEqual(value['completed_sentences'],1)
+            self.assertEqual(value['failed_sentence_indices'],[2,3])
+            self.assertEqual(value['malformed_sentence_indices'],[2])
+            self.assertEqual(value['failed_decode_sentences'],1)
+            self.assertEqual((root/'raw/test.normalized.mrg').read_text().splitlines()[1:],['',''])
+            with self.assertRaises(ValueError):
+                evaluate_predictions(gold,predicted,root/'strict','test',recover_without_fixing,allow_incomplete=True)
+
     def test_commands_and_failed_sentence_denominators_match(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);data=root/'data';data.mkdir();sources={}

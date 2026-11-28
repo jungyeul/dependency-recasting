@@ -255,7 +255,9 @@ def encode_repaired_tree(tree, template):
 
 
 def evaluate_predictions(gold_file, predictions_file, output_dir, split, recovery_function=None,
-                         allow_incomplete=False):
+                         allow_incomplete=False, discard_malformed=False):
+    if discard_malformed and recovery_function is None:
+        raise ValueError('Discarding malformed trees requires an explicit unrepaired recovery function')
     blocks = list(conllu_blocks(gold_file))
     originals = parse_conllu(Path(gold_file).read_text(encoding='utf-8'))
     lines = Path(predictions_file).read_text(encoding='utf-8').splitlines()
@@ -265,6 +267,7 @@ def evaluate_predictions(gold_file, predictions_file, output_dir, split, recover
     if len(lines) != len(originals):
         raise ValueError(f'Incomplete decoding: {len(lines)}/{len(originals)} trees. No sentence may be silently omitted.')
     outputs, normalized, completed_gold, failures = [], [], [], []
+    malformed, failure_reasons = [], {}
     counts = Counter(manual_fallback_sentences=0)
     for number, (source, original, line) in enumerate(zip(blocks, originals, lines), 1):
         if not line.strip():
@@ -275,6 +278,12 @@ def evaluate_predictions(gold_file, predictions_file, output_dir, split, recover
         try:
             recovered, valid, violations, unresolved, fixed = recover(read_tree(line), original)
         except Exception as error:
+            if discard_malformed and isinstance(error, ValueError):
+                failures.append(number)
+                malformed.append(number)
+                failure_reasons[str(number)] = str(error)
+                normalized.append('')
+                continue
             raise ValueError(f'{split} sentence {number}: dependency recovery failed: {error}') from error
         counts.update(violations)
         counts.update(sentences=1, tokens=original.n, valid_sentences=int(valid),
@@ -299,6 +308,12 @@ def evaluate_predictions(gold_file, predictions_file, output_dir, split, recover
                   complete_percent=100 * len(outputs) / len(blocks),
                   ua_percent=100 * counts['ua_arcs'] / total_tokens,
                   punctuation='included; official CoNLL-2018 UAS/LAS on fixed basic-word segmentation', predictions=str(conllu))
+    if discard_malformed:
+        result.update(malformed_sentence_indices=malformed,
+                      malformed_sentences=len(malformed), failure_reasons=failure_reasons,
+                      failed_decode_sentences=len(failures) - len(malformed),
+                      wellformed_percent=100 * counts['valid_sentences'] / len(blocks),
+                      malformed_scoring='zero correct attachments for all tokens; full gold split denominator')
     (output_dir / (split + '.metrics.json')).write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     return result
 
