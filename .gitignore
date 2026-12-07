@@ -31,3 +31,6 @@ saved_models/
 *.npz
 *.arrow
 *.parquet
+
+# Direct discontinuous experiment workspaces.
+/discontinuous-dependency-recasting/

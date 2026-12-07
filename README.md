@@ -35,6 +35,14 @@ The default parser condition is full transformer fine-tuning, seed 1111 and ten
 complete passes. Keep each editor comparison attached to its matching initial
 parser predictions, POS settings and decoding/repair condition.
 
+## Direct discontinuous dependency parsing
+
+A separate [direct discontinuous pipeline](docs/discontinuous-dependencies.md)
+trains SR-GAP, ML-GAP and set-based parsing on dependency projections with indexed
+yields. It preserves non-projective arcs directly and uses the same shared
+predicted POS and PTB dependency splits. It includes exact conversion/oracle
+checks and full-split dependency evaluation.
+
 ## Setup
 
 Use Python 3.10 or newer, Git, Java, and a [Stanford CoreNLP distribution](https://stanfordnlp.github.io/CoreNLP/download.html). CoreNLP 4.5.10 is suitable. For CUDA, use a PyTorch build compatible with your GPU. The default device is `cuda:0`. Pass `--device cpu` for a small CPU run.
