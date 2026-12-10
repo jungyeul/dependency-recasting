@@ -7,7 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
-from pipeline.path import Sentence, Token, TreeValidationError, validate_dependency_tree
+from pipeline.dependency import Sentence, Token, TreeValidationError, validate_dependency_tree
 from pipeline.discontinuous.data import project, recover, DirectHeadRules, discontinuous
 from pipeline.discontinuous.prepare import backend, Row
 from pipeline.discontinuous.runtime import score

@@ -34,3 +34,15 @@ saved_models/
 
 # Direct discontinuous experiment workspaces.
 /discontinuous-dependency-recasting/
+
+# Generated caches, model assets and local environments.
+*.pkl
+*.pickle
+*.log
+*.dvi
+*.aux
+*.synctex.gz
+/assets/
+/checkpoints/
+/stanza/
+/discontinuous-constituency/

@@ -1,7 +1,7 @@
 """One worked illustration, shared by the notebooks and appendix tables."""
 from urllib.parse import unquote
 
-from pipeline.path import Sentence, Token
+from pipeline.dependency import Sentence, Token
 from .data import project, recover, DirectHeadRules
 from .constraints import AnchorPolicy, SR_ROOT
 

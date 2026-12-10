@@ -1,12 +1,6 @@
-"""Shared run metadata and statistics."""
+"""Checksummed configuration and atomic JSON output."""
 import hashlib
 import json
-from pathlib import Path
-import statistics
-
-SEEDS = (1111, 2222, 3333)
-ROOT = Path(__file__).resolve().parent.parent
-PATCH = ROOT / 'patches/stanza-1.14.0.patch'
 
 
 def sha256(path):
@@ -34,24 +28,3 @@ def check_config(path, configuration):
             raise ValueError(f'Settings changed for {path.parent}. Choose another output directory.')
     else:
         write_json(path, configuration)
-
-
-def describe(values):
-    return {'mean': statistics.mean(values),
-            'sample_sd': statistics.stdev(values) if len(values) > 1 else None,
-            'n': len(values)}
-
-
-def configure_device(device, memory_gib=None):
-    """Select an inference device; physical GPU placement belongs to the caller."""
-    import torch
-    selected = torch.device(device)
-    if selected.type == 'cuda':
-        torch.cuda.set_device(selected)
-        if memory_gib is not None:
-            total = torch.cuda.get_device_properties(selected).total_memory
-            fraction = memory_gib * 1024**3 / total
-            if not 0 < fraction <= 1:
-                raise ValueError('The optional CUDA memory limit must fit the selected device')
-            torch.cuda.set_per_process_memory_fraction(fraction, selected)
-    return str(selected)

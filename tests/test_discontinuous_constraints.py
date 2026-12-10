@@ -10,7 +10,7 @@ from pipeline.discontinuous.constraints import AnchorPolicy, ROOT_CHAIN, validat
 from pipeline.discontinuous.data import project, recover, discontinuous
 from pipeline.discontinuous.prepare import backend
 from pipeline.discontinuous.records import Row
-from pipeline.path import Sentence, Token, TreeValidationError, validate_dependency_tree
+from pipeline.dependency import Sentence, Token, TreeValidationError, validate_dependency_tree
 
 BACKEND = os.environ.get('DISCONTINUOUS_REPO')
 

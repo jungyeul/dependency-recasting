@@ -1,95 +1,75 @@
-# Approach
+# Discontinuous dependency trees
 
-We use constituency parsing machinery to predict dependency trees. A dependency
-projection becomes a non-binary constituent containing one POS-tagged lexical head
-and its dependent projections. Projection labels encode dependency relations;
-children follow the sentence's word order. PATH pseudo-projectivization handles
-nonprojective inputs before recasting, and dependency recovery applies the inverse
-PATH procedure. Preparation records conversion and round-trip statistics.
+## Projection and inverse
 
-A separate Stanza POS tagger supplies `(word, predicted XPOS)` pairs. It is trained
-once per dataset and seed condition, selected on development POS accuracy, and
-frozen before parsing. The same checkpoint retags training in-sample and supplies
-development/test tags. TD/BU and constrained/unconstrained parsers reuse exactly
-those inputs. Parsing actions predict syntactic structure and labels, not POS.
-Each parser independently fine-tunes its pretrained transformer.
+For each dependency token, create a projection labeled by its incoming relation.
+Its children are its own POS/word terminal and the projections of its immediate
+dependents. A single artificial ROOT wraps the root token's projection. Each
+terminal retains its original index, and children are serialized by minimum
+index. A projection's yield can contain gaps, preserving non-projective arcs.
 
-## Constrained and unconstrained parsing
+The inverse identifies each projection's unique direct lexical terminal as its
+anchor. A child projection's anchor attaches to its parent projection's anchor,
+using the child's relation label. The ROOT child's anchor attaches to zero.
+This recovers every original HEAD and DEPREL. A valid predicted projection must
+cover all input terminals exactly once and have one direct anchor per lexical
+projection and one full-sentence root. The inverse validates these conditions.
 
-Both variants learn canonical top-down or bottom-up non-binary derivations through
-static-oracle action sequences and teacher forcing. For a controlled comparison,
-data, seeds, pass budget, representations, optimizer settings and model selection
-are shared. Development bracket F1 selects the syntactic checkpoint. Greedy and
-beam-4 decoding reuse that checkpoint.
-
-Constrained decoding adds dependency-specific legality checks to constituency
-transitions, including the requirement for a single direct lexical head in each
-projection. Unconstrained decoding uses ordinary constituency transition legality.
-Its outputs may violate dependency headedness. The deterministic one-head repair
-establishes a usable projection structure before dependency recovery, introducing
-`UA` where the repaired arc has no assigned relation. This is the procedure called
-“manual fixing” in experiment outputs; it runs automatically.
-
-Evaluate unconstrained predictions both before and after repair. Raw evaluation
-applies no fixing: each malformed or failed sentence contributes zero correct
-attachments for all its tokens in the full test denominator. Fixed evaluation uses
-the repaired output. Both include punctuation and use the same basic-word
-segmentation and CoNLL-2018 attachment scorer. Repair and post-editing conditions
-must remain explicit when comparing scores.
-
-## Structure-preserving T5 editing
-
-Train auxiliary BU/TD parsers on the first half of the training sentences and
-predict the second half with beam four, preserving corpus order. These auxiliary
-parsers share the full-data frozen POS tagger; the second half is held out from
-syntactic-parser training. Pool their held-out predictions to construct editor
-source/target pairs. Development predictions select editor checkpoints/settings;
-test predictions provide final evaluation.
-
-The editor input is a paired-label linearization containing only POS leaves and
-dependency opening/closing labels. For example:
+A two-word format illustration is:
 
 ```text
-source: (root (dep NOUN )dep VERB )root
-target: (root (obj NOUN )obj VERB )root
+(ROOT (D_root (D_nsubj (NNS 0=Birds)) (VBP 1=fly)))
 ```
 
-There are no surface words, position tokens or uppercase ROOT wrapper in T5 input.
-UD editors use shared predicted UPOS leaves from a frozen Stanza POS pipeline,
-separately from parser XPOS. PTB uses XPOS, with a separate UPOS variant
-for relation-editing comparisons. Ordered POS copying and constrained decoding fix
-bracket positions, child/POS order, root placement and PATH markers. Only relation
-labels can change, and each closing label matches its opening. Original words are
-restored from the predicted template. Dependency heads and UAS remain fixed.
+The indexed leaves are zero based internally. Recovery yields `2 -> 1 (nsubj)`
+and `0 -> 2 (root)` in one-based CoNLL-U. Relation labels are reversibly escaped;
+POS occupies a distinct namespace. The notebooks show the common eight-token
+English example with crossing arcs and a gapped projection.
 
-The two editing tasks have different supervision:
+## Three constrained parsers
 
-- Relation correction can revise assigned DEPRELs. A correct-head edge receives its
-  gold relation in the target; an incorrect-head edge keeps its source label.
-- UA labeling changes only `UA` placeholders. Existing labels stay fixed. UA slots
-  receive their dependent token's gold relation, including when the predicted head
-  is wrong; root-incompatible training rows are excluded explicitly. Sentences
-  without UA are copied without updating the UA model.
+| Parser | State and combination | Projection construction |
+| --- | --- | --- |
+| SR-GAP | Stack S and deque D; headed LEFT/RIGHT reductions; GAP exposes an older partner | Head-outward binary groups with temporary labels; restore the non-binary tree before recovery |
+| ML-GAP | Stack S and deque D; MERGE and GAP | Separate LABEL/NO_LABEL decisions over non-binary groups |
+| Set-based | Unordered memory and focus; COMBINE selects a partner | Separate LABEL/NO_LABEL decisions over non-binary groups |
 
-Generic UD editors share one model across nine treebanks with equal language
-weight. PTB remains a separate dataset-specific model. Generic UA training does
-not require completed language-specific editors.
+A completed dependent has already consumed its own lexical anchor. An available
+anchor is a shifted token not yet assigned to a completed projection. SR-GAP
+requires exactly one such anchor in a binary reduction and chooses its head
+accordingly. ML-GAP and set-based parsing permit at most one; combining zero-anchor
+groups assembles dependents before the parent anchor becomes accessible.
 
-## Identity pairs and edit selection
+Projection closure requires exactly one available anchor. Root reservation,
+continuation checks and the final ROOT/root-chain condition preserve dependency
+well-formedness. SR-GAP additionally constrains temporary labels, head direction
+and future closure. [The constraint specification](constrained-discontinuous.md)
+gives the invariant, gold-oracle coverage conditions and implementation details.
 
-Original T5 training retains every available pair. The new variant retains one
-copy of each exact identity pair and every occurrence of a nonidentity pair.
-For generic training, identities shared across languages remain single examples,
-with origin shares and loss weights preserving equal total language contribution.
-Development/test examples are unchanged.
+For n input tokens, SR-GAP uses `2n + u - 1 + g` decisions, where u counts words
+without dependents and g counts GAP actions. ML-GAP uses `4n - 2 + g`; set-based
+parsing uses `4n - 2`. These counts describe derivations rather than runtime.
 
-Two alternatives control edits from a frozen relation-correction T5. An edit
-penalty increases the source-label score at editable openings; development LAS
-selects its strength. A KEEP/REPLACE sequence selector accepts the T5-proposed label
-or retains the source label at each proposed edit. It uses frozen T5 states,
-relation/POS information, confidence and structural features. Beneficial label
-changes on correct-head edges receive REPLACE supervision; other proposals receive
-KEEP. Selector training proposals are in-sample, not cross-fitted. Its epoch and
-acceptance threshold are selected on development data, with keep-all allowed.
-Language-specific or generic selectors can use the matching T5 proposals. Neither
-alternative changes bracketing, POS or dependency heads.
+## Shared neural protocol
+
+A separate Stanza POS tagger is trained once per dataset and frozen. Its word-only
+predictions retag train, dev and test; training retagging is in-sample. All three
+parsers receive identical indexed `(word, predicted POS)` inputs and independently
+train their syntax components. Their static gold action sequences supervise the
+native action cross-entropy. At inference, initialization receives only the input
+lexical items, and additional dependency constraints mask native-legal actions.
+
+The common encoder is Stanza's two-layer word LSTM with width 512 and learned
+20-dimensional POS embeddings. Parser transformers are fully fine-tuned: XLM-R
+base for the nine UDs and BERT large cased for PTB. Each run uses seed 1111 and ten
+full passes. Dependency LAS on development selects the model; test is evaluated
+once after selection. Parser-specific state features and action scorers remain
+those of the pinned backend.
+
+## Sources
+
+The transition systems follow [SR-GAP](https://aclanthology.org/E17-1118/),
+[ML-GAP](https://aclanthology.org/Q19-1005/) and
+[set-based parsing](https://aclanthology.org/N19-1018/). The repository applies
+dependency-anchor constraints and direct dependency projection to these systems.
+The exact Stanza and backend revisions are pinned in the [README](../README.md).

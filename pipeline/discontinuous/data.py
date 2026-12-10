@@ -2,8 +2,8 @@
 from collections import Counter
 from dataclasses import replace
 from urllib.parse import quote, unquote
-from pipeline.path import Sentence, Token, validate_dependency_tree
-from pipeline.shared_data import normalized_word
+from pipeline.dependency import Sentence, Token, validate_dependency_tree
+from pipeline.lexical import normalized_word
 
 
 def relation_label(label):

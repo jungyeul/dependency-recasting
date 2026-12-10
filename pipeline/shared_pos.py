@@ -2,6 +2,7 @@
 import argparse,json,math,os,random,time
 from pathlib import Path
 from .common import sha256 as digest,read_json as read,write_json as write,check_config
+from .inputs import load_pos_inputs
 
 def now():
     from datetime import datetime,timezone
@@ -83,7 +84,6 @@ def main():
     from stanza.models import tagger
     from stanza.models.common import utils
     from stanza.models.pos.trainer import Trainer
-    from stanza.models.constituency import tree_reader
     spec=read(args.spec);args.corpus=spec['dataset'];folder=args.output
     folder.mkdir(parents=True,exist_ok=True)
     torch.set_num_threads(2);utils.set_random_seed(1111)
@@ -93,10 +93,10 @@ def main():
     torch.use_deterministic_algorithms(True,warn_only=True)
     data={};ids={};sources={}
     for split in ('train','dev','test'):
-        path=Path(spec['prepared'][split]);sources[split]=digest(path)
-        trees=tree_reader.read_treebank(str(path))
-        data[split]=[[(p.children[0].label,p.label) for p in tree.yield_preterminals()] for tree in trees]
-        ids[split]=[f"{args.corpus}-{split}-{i+1}" for i in range(len(trees))]
+        path=Path(spec['pos_inputs'][split]);sources[split]=digest(path)
+        records=load_pos_inputs(spec,split)
+        data[split]=[[tuple(pair) for pair in row['tokens']] for row in records]
+        ids[split]=[row['id'] for row in records]
     if args.smoke:
         data={split:rows[:12] for split,rows in data.items()};ids={split:rows[:12] for split,rows in ids.items()}
     for split in ('train','dev','test'):
@@ -111,7 +111,7 @@ def main():
                     out.write('\n')
     flags=['--lang',spec['lang'],'--shorthand',spec['lang']+'_'+args.corpus,
         '--seed','1111','--device',args.device,'--augment_nopunct','0',
-        '--bert_model',spec['transformer'],'--no_bert_finetune',
+        '--bert_model',spec.get('pos_transformer',spec['transformer']),'--no_bert_finetune',
         '--max_steps',str(args.max_steps),'--max_steps_before_stop',str(args.patience),
         '--fix_eval_interval','--eval_interval',str(args.eval_interval),'--batch_size','64',
         '--save_dir',str(folder),'--save_name','best.pt',
@@ -227,7 +227,8 @@ def main():
     write(folder/'ready.json',dict(status='complete',corpus=args.corpus,seed=1111,
         steps_run=step,epochs_started=epoch,best_step=best_step,best_epoch=best_epoch,
         stopping_reason=stopping,completed_at_utc=now(),splits=reports,artifacts=artifacts,sources=sources,
-        condition='shared_stanza_predicted_xpos_train_dev_test',training_retagging='in-sample',smoke=args.smoke))
+        condition='shared_stanza_predicted_xpos_train_dev_test',training_retagging='in-sample',smoke=args.smoke,
+        label_format='protected-xpos-v1'))
     write(run_path,dict(settings=settings,status='complete',best_epoch=best_epoch,splits=reports))
     print(json.dumps(dict(event='pos_ready',corpus=args.corpus,best_epoch=best_epoch,splits=reports)),flush=True)
 

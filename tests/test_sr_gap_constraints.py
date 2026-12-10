@@ -11,7 +11,7 @@ from pipeline.discontinuous.data import DirectHeadRules, project, recover
 from pipeline.discontinuous.example import derivation, sentence as example_sentence, HEADS, RELATIONS
 from pipeline.discontinuous.prepare import backend
 from pipeline.discontinuous.records import Row
-from pipeline.path import Sentence, Token, TreeValidationError, validate_dependency_tree
+from pipeline.dependency import Sentence, Token, TreeValidationError, validate_dependency_tree
 
 BACKEND = os.environ.get('DISCONTINUOUS_REPO')
 

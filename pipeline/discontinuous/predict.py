@@ -5,7 +5,7 @@ from pathlib import Path
 import random
 
 from pipeline.common import sha256, write_json
-from pipeline.path import parse_conllu, conllu_blocks
+from pipeline.dependency import parse_conllu, conllu_blocks
 from . import METHODS
 from .constraints import constraint_version, validate_inventory
 from .prepare import backend

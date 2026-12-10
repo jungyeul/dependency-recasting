@@ -7,9 +7,9 @@ from pathlib import Path
 import subprocess
 import sys
 from pipeline.common import sha256, write_json
-from pipeline.path import parse_conllu, is_projective
+from pipeline.dependency import parse_conllu, is_projective
 from pipeline.shared_data import bundle_record, aligned_rows, read_jsonl
-from pipeline.path import conllu_blocks
+from pipeline.dependency import conllu_blocks
 from . import BACKEND_REVISION, METHODS
 from .data import project, recover, DirectHeadRules, discontinuous
 

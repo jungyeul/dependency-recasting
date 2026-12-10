@@ -1,1 +1,1 @@
-"""Dependency parsing via constituency recasting."""
+"""Dependency graphs recast as constrained discontinuous dependency trees."""
