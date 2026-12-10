@@ -4,7 +4,6 @@ import contextlib
 import json
 import math
 import os
-import pickle
 from pathlib import Path
 import random
 import time
@@ -12,12 +11,9 @@ from pipeline.common import sha256, write_json
 from pipeline.path import parse_conllu, conllu_blocks
 from . import METHODS, BACKEND_REVISION
 from .prepare import backend
+from .records import load_cache as load
 from .runtime import build_model, optimizer, decode, score
-
-
-def load(path):
-    with Path(path).open('rb') as stream:
-        return pickle.load(stream)
+from .constraints import CONSTRAINED_METHODS, constraint_version, validate_inventory
 
 
 def save(value, path, torch):
@@ -38,11 +34,15 @@ def main():
     parser.add_argument('--batch-size', type=int, default=4)
     parser.add_argument('--hidden-size', type=int, default=512)
     parser.add_argument('--threads', type=int, default=2)
+    parser.add_argument('--decoding', choices=('constrained', 'unconstrained'), default='constrained')
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--smoke', action='store_true', help='one update and recovery check; never a reported run')
     args = parser.parse_args()
     if args.seed != 1111 or args.epochs != 10:
         parser.error('This experiment uses seed 1111 and ten complete passes')
+    constrained = args.decoding == 'constrained'
+    if constrained and args.method not in CONSTRAINED_METHODS:
+        parser.error('Unknown constrained discontinuous parser')
     backend(args.discontinuous_repo)
     import numpy as np
     import torch
@@ -62,6 +62,8 @@ def main():
             raise ValueError('Cache fingerprint mismatch')
     resources = json.loads(args.resources.read_text())
     inventory = load(args.cache / 'inventory.pkl')
+    if constrained:
+        validate_inventory(args.method, inventory['actions'], inventory['roots'])
     train = load(args.cache / 'train.pkl')
     dev = load(args.cache / 'dev.pkl')
     output = args.output.resolve(); output.mkdir(parents=True, exist_ok=True)
@@ -71,6 +73,9 @@ def main():
                     optimizer='AdamW', weight_decay=0., clip_norm=5., full_transformer_finetuning=True,
                     mixed_precision='BF16 autocast; FP32 weights and optimizer states',
                     checkpoint_selection='highest development dependency LAS, earliest tie',
+                    decoding=args.decoding,
+                    dependency_constraints=constraint_version(args.method) if constrained else None,
+                    teacher_forcing='unchanged native action cross-entropy',
                     pos=manifest['pos'], backend=BACKEND_REVISION, diagnostic=args.smoke,
                     cache_sha256=sha256(args.cache / 'READY.json'),
                     source_sha256={f.name: sha256(f) for f in Path(__file__).parent.glob('*.py')},
@@ -137,12 +142,14 @@ def main():
             if not torch.isfinite(probe_parameter).all() or torch.equal(before, probe_parameter):
                 raise RuntimeError('Transformer did not receive a finite update')
             sample = dev[:2]
-            predictions, failures = decode(neural, args.method, model, sample, batch_size=1)
+            predictions, failures = decode(neural, args.method, model, sample, batch_size=1,
+                                           constrained=constrained)
             report = score(sample, references[:2], predictions, failures, output / 'smoke', dev_blocks[:2])
             write_json(output / 'SMOKE.json', dict(loss=running_loss / running_actions,
                 transformer_updated=True, peak_gpu_MiB=torch.cuda.max_memory_allocated() / 2**20, evaluation=report))
             print(json.dumps(dict(status='smoke_passed', **report)), flush=True); return
-        predictions, failures = decode(neural, args.method, model, dev, batch_size=1)
+        predictions, failures = decode(neural, args.method, model, dev, batch_size=1,
+                                       constrained=constrained)
         metrics = score(dev, references, predictions, failures)
         if metrics['LAS'] > best_las:
             best_epoch, best_las = epoch, metrics['LAS']
@@ -160,9 +167,12 @@ def main():
     model.load_state_dict(selected['model']); del selected
     test = load(args.cache / 'test.pkl')
     reference_path = Path(manifest['splits']['test']['gold_source'])
-    predictions, failures = decode(neural, args.method, model, test, batch_size=1)
+    predictions, failures = decode(neural, args.method, model, test, batch_size=1,
+                                   constrained=constrained)
     result = dict(method=args.method, corpus=manifest['corpus'], seed=args.seed,
                   epochs_run=args.epochs, best_epoch=best_epoch, best_dev_LAS=best_las,
+                  decoding=args.decoding,
+                  dependency_constraints=constraint_version(args.method) if constrained else None,
                   test=score(test, parse_conllu(reference_path.read_text()), predictions, failures,
                              output / 'test', list(conllu_blocks(reference_path))),
                   training_exclusions=0, diagnostic=False)

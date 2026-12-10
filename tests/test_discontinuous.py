@@ -1,12 +1,17 @@
 """Direct round trips preserve crossing arcs and every integer-ID token."""
 import itertools
 import os
+import pickle
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 import unittest
 from pipeline.path import Sentence, Token, TreeValidationError, validate_dependency_tree
 from pipeline.discontinuous.data import project, recover, DirectHeadRules, discontinuous
 from pipeline.discontinuous.prepare import backend, Row
 from pipeline.discontinuous.runtime import score
+from pipeline.discontinuous.records import Row as CacheRow, load_cache
 
 ROOT = os.environ.get('DISCONTINUOUS_REPO')
 
@@ -53,3 +58,28 @@ class DirectProjectionTests(unittest.TestCase):
         malformed = core.Node('ROOT', (core.Node('D_root', terminals),))
         with self.assertRaisesRegex(ValueError, 'exactly one direct terminal'):
             recover(malformed, sentence)
+
+
+class CacheRecordTests(unittest.TestCase):
+    def test_records_have_a_stable_module(self):
+        row = CacheRow('tree', ('SHIFT',), 'sentence')
+        self.assertEqual(CacheRow.__module__, 'pipeline.discontinuous.records')
+        self.assertEqual(pickle.loads(pickle.dumps(row)), row)
+
+    def test_command_line_legacy_record_can_be_loaded(self):
+        # Reproduce a cache created by a different executable module.
+        code = """import pickle, sys
+from typing import NamedTuple
+class Row(NamedTuple):
+    gold: object
+    actions: tuple
+    sid: str
+with open(sys.argv[1], 'wb') as stream:
+    pickle.dump([Row('tree', ('SHIFT',), 'sentence')], stream)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'cache.pkl'
+            subprocess.run([sys.executable, '-c', code, str(path)], check=True)
+            rows = load_cache(path)
+        self.assertIs(type(rows[0]), CacheRow)
+        self.assertEqual(rows[0], CacheRow('tree', ('SHIFT',), 'sentence'))

@@ -1,8 +1,9 @@
 # Direct discontinuous dependency parsing
 
 This pipeline converts a basic dependency tree directly into an indexed
-constituency representation, trains SR-GAP, ML-GAP or a set-based parser, and
-recovers dependencies from its output. It does not apply PATH or any other
+constituency representation, trains constrained SR-GAP, ML-GAP or set-based
+parsers, and recovers dependencies from their output. Unconstrained decoding
+remains available as a separate condition. It does not apply PATH or any other
 pseudo-projectivization. PTB uses the same supplied dependency CoNLL-U splits as
 the continuous recasting experiment; it does not use DPTB phrase trees.
 
@@ -29,8 +30,11 @@ imported. Debinarization restores the original projections before dependency
 recovery. ML-GAP and set-based parsing use the non-binary projections directly.
 All three consume only words and frozen predicted POS during decoding. Their
 native action rules and method-specific feature templates come from the pinned
-backend below; they do not enforce dependency-projection headedness. Invalid
-predictions are reported explicitly, without automatic repair or post-editing.
+backend below. All three methods additionally enforce the
+dependency-anchor policy described in [Constrained discontinuous parsing](constrained-discontinuous.md).
+Invalid or incomplete outputs are reported explicitly, without automatic repair
+or post-editing. SR-GAP also constrains binary head direction, temporary-node
+labels and continuation before debinarization.
 
 ## Inputs and preparation
 
@@ -53,7 +57,7 @@ the external parser backend at the exact revision used here:
 git clone https://github.com/jungyeul/discontinuous-constituency.git ../discontinuous-constituency
 git -C ../discontinuous-constituency checkout --detach 02d338288afacd130b1fc59a3726ba0cd3756214
 export DISCONTINUOUS_REPO="$PWD/../discontinuous-constituency"
-python -m unittest tests.test_discontinuous -v
+python -m unittest tests.test_discontinuous tests.test_discontinuous_constraints tests.test_sr_gap_constraints -v
 ```
 
 Prepare one corpus from its shared dependency/POS bundle:
@@ -62,7 +66,7 @@ Prepare one corpus from its shared dependency/POS bundle:
 python -m pipeline.discontinuous.prepare \
   --bundle shared/nine-u-dependencies --corpus en_ewt \
   --discontinuous-repo "$DISCONTINUOUS_REPO" \
-  --output runs/discontinuous/en_ewt
+  --output runs/discontinuous/en_ewt --methods sr-gap ml-gap set-based
 ```
 
 For PTB, use `--bundle shared/penn-treebanks/ptb --corpus en_penn` and a separate
@@ -86,7 +90,8 @@ learning rate 0.00002, zero weight decay and gradient clipping at 5. The optimiz
 batch is four sentences, accumulated one sentence at a time with action-count
 weighting. BF16 autocast and transformer gradient checkpointing reduce activation
 memory; trainable parameters and optimizer states remain FP32. Greedy decoding
-uses the native legality checks. The model is selected by highest development
+uses the native legality checks and dependency-anchor constraints. Teacher-forcing
+loss remains native action cross-entropy. The model is selected by highest constrained development
 LAS, with the earliest epoch winning ties. Test data do not select models.
 
 ```sh
@@ -95,8 +100,8 @@ for method in sr-gap ml-gap set-based; do
     --method "$method" --cache "runs/discontinuous/en_ewt/$method" \
     --resources runs/discontinuous/en_ewt/resources.json \
     --discontinuous-repo "$DISCONTINUOUS_REPO" \
-    --output "runs/discontinuous/en_ewt/models/$method/seed_1111" \
-    --seed 1111 --epochs 10
+    --output "runs/discontinuous/en_ewt/models/$method/seed_1111_constrained" \
+    --seed 1111 --epochs 10 --decoding constrained
 done
 ```
 
@@ -126,3 +131,43 @@ for failed sentences.
 Datasets, weights, caches, predictions, shared resources and machine-specific
 execution records are generated outside Git. The repository contains only the
 conversion/training/evaluation code, settings, documentation and synthetic tests.
+
+## Notebooks and a common example
+
+- [Constrained SR-GAP](../notebooks/constrained_sr_gap.ipynb)
+- [Constrained ML-GAP](../notebooks/constrained_ml_gap.ipynb)
+- [Constrained set-based parsing](../notebooks/constrained_set_based.ipynb)
+
+All three notebooks contain the same eight-token English EWT illustration, full
+verified derivations, legality diagnostics and disabled-by-default commands for
+preparation, training and prediction. The ML-GAP derivation takes 31 actions;
+the set-based derivation takes 30. SR-GAP takes 20, including one GAP, four unary
+reductions and seven binary reductions. Its temporary nodes are removed before
+recovery. All three recovered dependency trees agree exactly.
+[Appendix-ready LaTeX](constrained-parser-derivations.tex) includes both complete derivation
+tables for ML-GAP and set-based parsing; the [SR-GAP derivation](constrained-sr-gap-derivation.tex)
+uses the same English example. No corpus files or model weights are
+included; the single worked illustration is documented with its source.
+
+## Predicting with an existing checkpoint
+
+```sh
+python -m pipeline.discontinuous.predict \
+  --checkpoint runs/discontinuous/en_ewt/models/ml-gap/seed_1111_constrained/best.pt \
+  --cache runs/discontinuous/en_ewt/ml-gap \
+  --resources runs/discontinuous/en_ewt/resources.json \
+  --discontinuous-repo "$DISCONTINUOUS_REPO" \
+  --output runs/discontinuous/en_ewt/predictions/ml-gap/seed_1111_constrained \
+  --splits dev test --decoding constrained --device cuda:0 --batch-size 1
+```
+
+This does not retrain. Use `--device cpu` for CPU inference and
+`--decoding unconstrained` for the native-legality baseline. An empty output
+directory is required. Checkpoint metadata records whether its development
+selection used constrained or unconstrained decoding. Re-decoding an older
+checkpoint does not change how that checkpoint was originally selected.
+
+Use a fresh output directory for new constrained training. Its source and
+selection protocol differ from the stopped unconstrained runs, so their training
+states cannot silently be resumed under the new protocol. Existing cache files,
+shared POS inputs and baseline predictions remain valid and reusable.

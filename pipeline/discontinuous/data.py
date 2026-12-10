@@ -72,7 +72,10 @@ def recover(tree, reference, predicted_tags=None):
         h = anchor(node)
         if h in heads:
             raise ValueError('Duplicate dependency anchor')
-        heads[h], labels[h] = parent, relation_value(node.label)
+        label = relation_value(node.label)
+        if not label or (label == 'root') != (parent == 0):
+            raise ValueError('The root relation is reserved for the sentence-root anchor')
+        heads[h], labels[h] = parent, label
         for child in node.children:
             if not child.preterminal:
                 visit(child, h)

@@ -1,0 +1,117 @@
+% Paste this complete appendix text into the manuscript; no \input is needed.
+% Uses standard table/tabular and booktabs environments.
+\section{Constrained discontinuous parsing derivations}
+\label{app:constrained-discontinuous-derivations}
+
+Both derivations use the eight-token English EWT sentence
+\emph{i have stronger will than you think.}
+(UD 2.14, test sentence \texttt{email-enronsent23\_04-0014}).
+The supplied POS tags are PRP, VBP, JJR, NN, IN, PRP, VBP, and a period.
+The arcs $2\rightarrow4$ and $3\rightarrow7$ cross. The \textsc{amod}
+projection has yield $\{3,5,6,7\}$, with \emph{stronger} as its direct anchor;
+it skips \emph{will} at position 4.
+
+
+
+Tables~\ref{tab:constrained-ml-gap-derivation} and
+\ref{tab:constrained-set-based-derivation} show every action, including
+\textsc{No-Label}. All displayed token indices are one based. A plain set
+denotes an unlabeled group. A relation followed by a set denotes a completed
+projection. In the ML-GAP table, $S$ and $D$ are listed from bottom to top.
+In the set-based table, the memory is unordered; its displayed ordering is
+only for readability. The action \texttt{LABEL(ROOT/root)} introduces the
+collapsed final unary chain consisting of the artificial ROOT wrapper and
+the lexical root projection. Each displayed derivation was replayed under
+the anchor constraints and recovers the original HEAD and DEPREL values.
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}rllll@{}}
+\toprule
+Step & Action & $S$ & $D$ & Unread \\
+\midrule
+0 & \texttt{Initial} & \texttt{[]} & \texttt{[]} & \texttt{1 2 3 4 5 6 7 8} \\
+1 & \texttt{SHIFT} & \texttt{[]} & \texttt{[\{1\}]} & \texttt{2 3 4 5 6 7 8} \\
+2 & \texttt{LABEL(nsubj)} & \texttt{[]} & \texttt{[nsubj:\{1\}]} & \texttt{2 3 4 5 6 7 8} \\
+3 & \texttt{SHIFT} & \texttt{[nsubj:\{1\}]} & \texttt{[\{2\}]} & \texttt{3 4 5 6 7 8} \\
+4 & \texttt{NO\_LABEL} & \texttt{[nsubj:\{1\}]} & \texttt{[\{2\}]} & \texttt{3 4 5 6 7 8} \\
+5 & \texttt{MERGE} & \texttt{[]} & \texttt{[\{1,2\}]} & \texttt{3 4 5 6 7 8} \\
+6 & \texttt{NO\_LABEL} & \texttt{[]} & \texttt{[\{1,2\}]} & \texttt{3 4 5 6 7 8} \\
+7 & \texttt{SHIFT} & \texttt{[\{1,2\}]} & \texttt{[\{3\}]} & \texttt{4 5 6 7 8} \\
+8 & \texttt{NO\_LABEL} & \texttt{[\{1,2\}]} & \texttt{[\{3\}]} & \texttt{4 5 6 7 8} \\
+9 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\}]} & \texttt{[\{4\}]} & \texttt{5 6 7 8} \\
+10 & \texttt{NO\_LABEL} & \texttt{[\{1,2\} | \{3\}]} & \texttt{[\{4\}]} & \texttt{5 6 7 8} \\
+11 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5\}]} & \texttt{6 7 8} \\
+12 & \texttt{LABEL(mark)} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[mark:\{5\}]} & \texttt{6 7 8} \\
+13 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\} | \{4\} | mark:\{5\}]} & \texttt{[\{6\}]} & \texttt{7 8} \\
+14 & \texttt{LABEL(nsubj)} & \texttt{[\{1,2\} | \{3\} | \{4\} | mark:\{5\}]} & \texttt{[nsubj:\{6\}]} & \texttt{7 8} \\
+15 & \texttt{MERGE} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5,6\}]} & \texttt{7 8} \\
+16 & \texttt{NO\_LABEL} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5,6\}]} & \texttt{7 8} \\
+17 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\} | \{4\} | \{5,6\}]} & \texttt{[\{7\}]} & \texttt{8} \\
+18 & \texttt{NO\_LABEL} & \texttt{[\{1,2\} | \{3\} | \{4\} | \{5,6\}]} & \texttt{[\{7\}]} & \texttt{8} \\
+19 & \texttt{MERGE} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5,6,7\}]} & \texttt{8} \\
+20 & \texttt{LABEL(advcl)} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[advcl:\{5,6,7\}]} & \texttt{8} \\
+21 & \texttt{GAP} & \texttt{[\{1,2\} | \{3\}]} & \texttt{[\{4\} | advcl:\{5,6,7\}]} & \texttt{8} \\
+22 & \texttt{MERGE} & \texttt{[\{1,2\} | \{4\}]} & \texttt{[\{3,5,6,7\}]} & \texttt{8} \\
+23 & \texttt{LABEL(amod)} & \texttt{[\{1,2\} | \{4\}]} & \texttt{[amod:\{3,5,6,7\}]} & \texttt{8} \\
+24 & \texttt{MERGE} & \texttt{[\{1,2\}]} & \texttt{[\{3,4,5,6,7\}]} & \texttt{8} \\
+25 & \texttt{LABEL(obj)} & \texttt{[\{1,2\}]} & \texttt{[obj:\{3,4,5,6,7\}]} & \texttt{8} \\
+26 & \texttt{MERGE} & \texttt{[]} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{8} \\
+27 & \texttt{NO\_LABEL} & \texttt{[]} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{8} \\
+28 & \texttt{SHIFT} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{[\{8\}]} & \texttt{-} \\
+29 & \texttt{LABEL(punct)} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{[punct:\{8\}]} & \texttt{-} \\
+30 & \texttt{MERGE} & \texttt{[]} & \texttt{[\{1,2,3,4,5,6,7,8\}]} & \texttt{-} \\
+31 & \texttt{LABEL(ROOT/root)} & \texttt{[]} & \texttt{[ROOT/root:\{1,2,3,4,5,6,7,8\}]} & \texttt{-} \\
+\bottomrule
+\end{tabular}
+\caption{Complete constrained ML-GAP derivation with 31 actions. The GAP at step 21 exposes position 3 while retaining position 4.}
+\label{tab:constrained-ml-gap-derivation}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}rllll@{}}
+\toprule
+Step & Action & Memory & Focus & Unread \\
+\midrule
+0 & \texttt{Initial} & \texttt{[]} & \texttt{[]} & \texttt{1 2 3 4 5 6 7 8} \\
+1 & \texttt{SHIFT} & \texttt{[]} & \texttt{[\{1\}]} & \texttt{2 3 4 5 6 7 8} \\
+2 & \texttt{LABEL(nsubj)} & \texttt{[]} & \texttt{[nsubj:\{1\}]} & \texttt{2 3 4 5 6 7 8} \\
+3 & \texttt{SHIFT} & \texttt{[nsubj:\{1\}]} & \texttt{[\{2\}]} & \texttt{3 4 5 6 7 8} \\
+4 & \texttt{NO\_LABEL} & \texttt{[nsubj:\{1\}]} & \texttt{[\{2\}]} & \texttt{3 4 5 6 7 8} \\
+5 & \texttt{COMBINE(\{1\})} & \texttt{[]} & \texttt{[\{1,2\}]} & \texttt{3 4 5 6 7 8} \\
+6 & \texttt{NO\_LABEL} & \texttt{[]} & \texttt{[\{1,2\}]} & \texttt{3 4 5 6 7 8} \\
+7 & \texttt{SHIFT} & \texttt{[\{1,2\}]} & \texttt{[\{3\}]} & \texttt{4 5 6 7 8} \\
+8 & \texttt{NO\_LABEL} & \texttt{[\{1,2\}]} & \texttt{[\{3\}]} & \texttt{4 5 6 7 8} \\
+9 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\}]} & \texttt{[\{4\}]} & \texttt{5 6 7 8} \\
+10 & \texttt{NO\_LABEL} & \texttt{[\{1,2\} | \{3\}]} & \texttt{[\{4\}]} & \texttt{5 6 7 8} \\
+11 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5\}]} & \texttt{6 7 8} \\
+12 & \texttt{LABEL(mark)} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[mark:\{5\}]} & \texttt{6 7 8} \\
+13 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\} | \{4\} | mark:\{5\}]} & \texttt{[\{6\}]} & \texttt{7 8} \\
+14 & \texttt{LABEL(nsubj)} & \texttt{[\{1,2\} | \{3\} | \{4\} | mark:\{5\}]} & \texttt{[nsubj:\{6\}]} & \texttt{7 8} \\
+15 & \texttt{COMBINE(\{5\})} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5,6\}]} & \texttt{7 8} \\
+16 & \texttt{NO\_LABEL} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5,6\}]} & \texttt{7 8} \\
+17 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\} | \{4\} | \{5,6\}]} & \texttt{[\{7\}]} & \texttt{8} \\
+18 & \texttt{NO\_LABEL} & \texttt{[\{1,2\} | \{3\} | \{4\} | \{5,6\}]} & \texttt{[\{7\}]} & \texttt{8} \\
+19 & \texttt{COMBINE(\{5,6\})} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5,6,7\}]} & \texttt{8} \\
+20 & \texttt{LABEL(advcl)} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[advcl:\{5,6,7\}]} & \texttt{8} \\
+21 & \texttt{COMBINE(\{3\})} & \texttt{[\{1,2\} | \{4\}]} & \texttt{[\{3,5,6,7\}]} & \texttt{8} \\
+22 & \texttt{LABEL(amod)} & \texttt{[\{1,2\} | \{4\}]} & \texttt{[amod:\{3,5,6,7\}]} & \texttt{8} \\
+23 & \texttt{COMBINE(\{4\})} & \texttt{[\{1,2\}]} & \texttt{[\{3,4,5,6,7\}]} & \texttt{8} \\
+24 & \texttt{LABEL(obj)} & \texttt{[\{1,2\}]} & \texttt{[obj:\{3,4,5,6,7\}]} & \texttt{8} \\
+25 & \texttt{COMBINE(\{1,2\})} & \texttt{[]} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{8} \\
+26 & \texttt{NO\_LABEL} & \texttt{[]} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{8} \\
+27 & \texttt{SHIFT} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{[\{8\}]} & \texttt{-} \\
+28 & \texttt{LABEL(punct)} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{[punct:\{8\}]} & \texttt{-} \\
+29 & \texttt{COMBINE(\{1,2,3,4,5,6,7\})} & \texttt{[]} & \texttt{[\{1,2,3,4,5,6,7,8\}]} & \texttt{-} \\
+30 & \texttt{LABEL(ROOT/root)} & \texttt{[]} & \texttt{[ROOT/root:\{1,2,3,4,5,6,7,8\}]} & \texttt{-} \\
+\bottomrule
+\end{tabular}
+\caption{Complete constrained Set-based derivation with 30 actions. The COMBINE at step 21 selects position 3 directly from memory.}
+\label{tab:constrained-set-based-derivation}
+\end{table*}
+

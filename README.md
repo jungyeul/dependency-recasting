@@ -38,10 +38,17 @@ parser predictions, POS settings and decoding/repair condition.
 ## Direct discontinuous dependency parsing
 
 A separate [direct discontinuous pipeline](docs/discontinuous-dependencies.md)
-trains SR-GAP, ML-GAP and set-based parsing on dependency projections with indexed
-yields. It preserves non-projective arcs directly and uses the same shared
-predicted POS and PTB dependency splits. It includes exact conversion/oracle
-checks and full-split dependency evaluation.
+provides constrained SR-GAP, ML-GAP and set-based parsing on dependency
+projections with indexed yields. All three enforce one direct lexical anchor per
+projection and preserve non-projective arcs, shared predicted POS and the same
+PTB dependency splits. SR-GAP's constraints also enforce head direction and valid
+temporary nodes before debinarization. Unconstrained decoding remains available
+as a separate condition.
+It includes exact conversion/oracle checks and full-split dependency evaluation.
+Worked examples and reproduction commands are in the
+[SR-GAP notebook](notebooks/constrained_sr_gap.ipynb),
+[ML-GAP notebook](notebooks/constrained_ml_gap.ipynb) and
+[set-based notebook](notebooks/constrained_set_based.ipynb).
 
 ## Setup
 
