@@ -36,6 +36,11 @@ A non-root temporary group has committed its anchor to that relation. Root
 reservation therefore counts unread terminals, raw frontier terminals and a
 pending `D_root:` group; at least one root-eligible anchor must survive a non-root
 closure or commitment. At most one temporary root group may be pending.
+Root eligibility also respects the learned finishing actions. In a multiword
+input, the final token cannot be reserved as root when the inventory lacks
+`RIGHT(ROOT@D_root)`. With that action absent, an exhausted-input temporary root
+is also blocked, and a dependent anchor remains available until separate
+headless groups have been combined for the final LEFT root reduction.
 
 A temporary group must retain another completed dependent, or an unread token
 that can become one while preserving root eligibility. Pending non-root temporary
@@ -43,6 +48,16 @@ groups close before the last unread token is shifted if that token is the only
 remaining root candidate. Once input is exhausted, creating a temporary root
 group requires every other frontier anchor to be consumed. GAP lookahead retains
 an accessible learned reduction with a compatible label, direction and anchor.
+The same directional check applies to ordinary temporary groups: a group cannot
+be shifted onto S without a learned LEFT continuation, or introduced after input
+exhaustion without a learned RIGHT closing action. When a candidate leaves at
+most one unread token, a memoized structural completion search additionally
+checks the learned inventory, expanding at most 256 uncached structural states
+per candidate. Proven dead ends are filtered; an inconclusive search retains
+the locally permitted action. This search
+uses no gold arcs, words, POS labels or model scores and introduces no new action
+classes. Its temporary groups retain their relation commitments; completed
+dependent groups can share a structural summary.
 
 ## ML-GAP
 
@@ -103,7 +118,7 @@ direction, root reservation, missing actions and adverse scores in the productio
 neural decoder. Finite prefix checks support the implementation; they do not
 assert that an arbitrary restricted learned inventory always permits completion.
 
-The masks retain their identifiers `dependency-anchors-sr-gap-v1` for SR-GAP and
+The masks use identifiers `dependency-anchors-sr-gap-v2` for SR-GAP and
 `dependency-anchors-v1` for ML-GAP/set-based. Re-decoding a saved model records
 its original selection protocol. Training uses fresh source fingerprints and
 constrained development LAS; resume only with matching recorded source/settings.

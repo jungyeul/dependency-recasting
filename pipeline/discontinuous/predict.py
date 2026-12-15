@@ -11,6 +11,7 @@ from .constraints import constraint_version, validate_inventory
 from .prepare import backend
 from .records import load_cache
 from .runtime import build_model, decode, score
+from .beam import decode as beam_decode
 
 
 def main():
@@ -24,8 +25,12 @@ def main():
     parser.add_argument('--decoding', choices=('constrained', 'unconstrained'), default='constrained')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--batch-size', type=int, default=1)
+    parser.add_argument('--beam-size', type=int, default=1,
+                        help='1 preserves greedy decoding; use 4 for the beam comparison')
     parser.add_argument('--threads', type=int, default=2)
     args = parser.parse_args()
+    if args.beam_size < 1 or args.batch_size < 1:
+        parser.error('Beam size and batch size must be positive')
     if args.output.exists() and any(args.output.iterdir()):
         parser.error('Use an empty output directory; saved predictions are never overwritten')
     backend(args.discontinuous_repo)
@@ -56,10 +61,14 @@ def main():
     model.to(args.device)
     args.output.mkdir(parents=True, exist_ok=True)
     report = dict(method=method, corpus=ready['corpus'], decoding=args.decoding,
+                  search='greedy' if args.beam_size == 1 else 'beam', beam_size=args.beam_size,
                   dependency_constraints=constraint_version(method) if constrained else None,
                   checkpoint_sha256=sha256(args.checkpoint), selected_epoch=selected_epoch,
                   checkpoint_selected_with=protocol.get('decoding', 'unconstrained'),
+                  checkpoint_search=protocol.get('search', 'greedy'),
                   checkpoint_selection=protocol['checkpoint_selection'], splits={})
+    if args.beam_size > 1:
+        report['beam_scoring'] = 'sum of native-legal action log probabilities; dependency mask after normalization; no length penalty'
     for split in args.splits:
         info = ready['splits'][split]; cache = args.cache / (split + '.pkl')
         if sha256(cache) != info['cache_sha256']:
@@ -68,7 +77,10 @@ def main():
         source = Path(info['gold_source'])
         if sha256(source) != info['gold_sha256']:
             raise ValueError('Gold reference fingerprint differs')
-        trees, failures = decode(neural, method, model, rows, args.batch_size, constrained)
+        if args.beam_size == 1:
+            trees, failures = decode(neural, method, model, rows, args.batch_size, constrained)
+        else:
+            trees, failures = beam_decode(neural, method, model, rows, args.batch_size, constrained, args.beam_size)
         report['splits'][split] = score(rows, parse_conllu(source.read_text()), trees, failures,
                                         args.output / split, list(conllu_blocks(source)))
     write_json(args.output / 'result.json', report)

@@ -4,16 +4,93 @@ A completed projection consumes its one exposed terminal. Unlabeled frontier
 items contain forests of completed projections and at most one exposed terminal.
 No dependency arcs or gold structure are inspected by this policy.
 """
+from collections import OrderedDict
+from functools import lru_cache
+
 from .data import relation_value
 
 CONSTRAINED_METHODS = ('sr-gap', 'ml-gap', 'set-based')
 CONSTRAINT_VERSION = 'dependency-anchors-v1'
 ROOT_CHAIN = ('ROOT', 'D_root')
 SR_ROOT = '@'.join(ROOT_CHAIN)
+_SR_COMPLETIONS = OrderedDict()
+SR_COMPLETION_BUDGET = 256
+
+
+@lru_cache(maxsize=64)
+def _sr_binary_labels(transitions):
+    return {kind: frozenset(a.label for a in transitions if a.kind == kind)
+            for kind in ('LEFT', 'RIGHT')}
+
+
+def _sr_completion_key(state, transitions):
+    labels = _sr_binary_labels(transitions)
+
+    def item(node):
+        if node.preterminal:
+            return ('raw', node.index == len(state.words) - 1)
+        if node.temporary:
+            base = node.label[:-1]
+            closing = SR_ROOT if base == 'D_root' else base
+            # Two temporary groups never combine. Their future behavior depends
+            # on these available directions, not the spelling of the relation.
+            profile = tuple(label in labels[kind] for kind in ('LEFT', 'RIGHT')
+                            for label in (closing, base + ':'))
+            return ('temporary', base == 'D_root', profile,
+                    node.head == len(state.words) - 1)
+        return ('root' if node.label == SR_ROOT else 'completed',)
+    return (transitions, state.roots, len(state.words) == 1,
+            len(state.words) - state.position, state.last.kind if state.last else None,
+            tuple(item(n) for n in state.s), tuple(item(n) for n in state.d))
+
+
+def _sr_completion_exists(state, transitions, budget=None):
+    """Prove completion or impossibility in the final one-word suffix.
+
+    Completed dependents have the same future behavior regardless of their
+    relation labels or internal trees. Temporary root status, directional
+    inventory profiles and final-token anchors remain distinct. The cache
+    contains only structural summaries, never words,
+    POS labels, model scores or gold arcs. None means the structural search
+    budget was exhausted; such an inconclusive check never masks an action.
+    """
+    if state.finished():
+        return True
+    key = _sr_completion_key(state, transitions)
+    if key in _SR_COMPLETIONS:
+        _SR_COMPLETIONS.move_to_end(key)
+        return _SR_COMPLETIONS[key]
+    if budget is None:
+        budget = [SR_COMPLETION_BUDGET]
+    if not budget[0]:
+        return None
+    budget[0] -= 1
+    policy = SRGapPolicy(state, transitions, completion_checks=False)
+    candidates = [a for a in transitions if policy.local_reason(a) is None]
+    candidates.sort(key=lambda a: (a.label != SR_ROOT, a.kind == 'SHIFT',
+                                   a.label.endswith(':'), a.kind == 'GAP'))
+    seen = set()
+    possible = False
+    for action in candidates:
+        following = state.apply(action)
+        signature = _sr_completion_key(following, transitions)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        completion = _sr_completion_exists(following, transitions, budget)
+        if completion is None:
+            return None
+        if completion:
+            possible = True
+            break
+    _SR_COMPLETIONS[key] = possible
+    if len(_SR_COMPLETIONS) > 20000:
+        _SR_COMPLETIONS.popitem(last=False)
+    return possible
 
 
 def constraint_version(method):
-    return 'dependency-anchors-sr-gap-v1' if method == 'sr-gap' else CONSTRAINT_VERSION
+    return 'dependency-anchors-sr-gap-v2' if method == 'sr-gap' else CONSTRAINT_VERSION
 
 
 class AnchorPolicy:
@@ -134,9 +211,14 @@ class SRGapPolicy:
     then flattens them. No gold tree, dependency arcs or parent links are read.
     """
 
-    def __init__(self, state, transitions=None):
+    def __init__(self, state, transitions=None, completion_checks=True):
         self.method, self.state = 'sr-gap', state
+        self.completion_checks = completion_checks
         self.transitions = tuple(transitions) if transitions is not None else None
+        self.binary_labels = (_sr_binary_labels(self.transitions)
+                              if self.transitions is not None else None)
+        self.right_root_supported = (self.transitions is None or any(
+            a.kind == 'RIGHT' and a.label == SR_ROOT for a in self.transitions))
         self.unread = len(state.words) - state.position
         self.frontier = state.s + state.d
         self.anchors, self.error = {}, None
@@ -165,8 +247,27 @@ class SRGapPolicy:
         self.available = frozenset(a for node in self.frontier if (a := inspect(node)) is not None)
         self.remaining_anchors = len(self.available) + self.unread
         self.root_anchors = frozenset(self.anchors[n] for n in self.frontier
-                                     if n.preterminal or n.label == 'D_root:')
-        self.remaining_root_anchors = len(self.root_anchors) + self.unread
+                                     if (n.preterminal or n.label == 'D_root:') and
+                                     self.root_anchor_supported(self.anchors[n]))
+        self.unread_root_anchors = sum(self.root_anchor_supported(i)
+                                       for i in range(state.position, len(state.words)))
+        self.remaining_root_anchors = len(self.root_anchors) + self.unread_root_anchors
+
+    def root_anchor_supported(self, anchor):
+        # After the last SHIFT, its lexical anchor stays in D's focus: only
+        # RIGHT(ROOT@D_root) can finish a multiword tree rooted at that token.
+        # A sparse learned inventory need not contain that directional class.
+        return (len(self.state.words) == 1 or anchor != len(self.state.words) - 1 or
+                self.right_root_supported)
+
+    def can_close_on_right(self, base):
+        label = SR_ROOT if base == 'D_root' else base
+        return self.binary_labels is None or label in self.binary_labels['RIGHT']
+
+    def can_move_from_stack(self, base):
+        label = SR_ROOT if base == 'D_root' else base
+        return (self.binary_labels is None or label in self.binary_labels['LEFT'] or
+                base + ':' in self.binary_labels['LEFT'])
 
     @staticmethod
     def base_label(label):
@@ -180,7 +281,7 @@ class SRGapPolicy:
         except ValueError:
             return None
 
-    def label_reason(self, label, final, anchor):
+    def label_reason(self, label, final, anchor, items_after):
         base = self.base_label(label)
         if base is None:
             return 'A projection needs a dependency-relation label'
@@ -188,8 +289,15 @@ class SRGapPolicy:
             return None if label == SR_ROOT else 'Only ROOT@D_root may finish'
         if label == SR_ROOT or (base == 'D_root' and not label.endswith(':')):
             return 'The root relation is reserved for the full sentence'
+        if base == 'D_root' and not self.root_anchor_supported(anchor):
+            return 'A sentence-final root anchor requires a learned RIGHT root action'
+        if base == 'D_root' and not self.unread and not self.right_root_supported:
+            return 'An exhausted-input temporary root requires a learned RIGHT root action'
         if base != 'D_root' and self.remaining_root_anchors - (anchor in self.root_anchors) < 1:
             return 'A non-root projection would consume the last available anchor'
+        if (not self.unread and not self.right_root_supported and not label.endswith(':') and
+                self.remaining_anchors == 2 and items_after > 2):
+            return 'Keep a dependent anchor until the remaining headless groups are combined'
         return None
 
     def binary_reason(self, action, state):
@@ -203,7 +311,7 @@ class SRGapPolicy:
         if head != anchors[0]:
             return 'Head direction must select the exposed lexical anchor'
         final = state.position == len(state.words) and len(state.s) == len(state.d) == 1
-        reason = self.label_reason(action.label, final, anchors[0])
+        reason = self.label_reason(action.label, final, anchors[0], len(self.frontier) - 1)
         if reason is not None:
             return reason
         base = self.base_label(action.label)
@@ -211,6 +319,8 @@ class SRGapPolicy:
             return 'A temporary node must retain its parent relation'
         if action.label.endswith(':'):
             others = state.s[:-1] + state.d[:-1]
+            if not self.unread and not self.can_close_on_right(base):
+                return 'An exhausted-input temporary group needs a learned RIGHT closing action'
             if base == 'D_root' and any(n.label == 'D_root:' for n in others):
                 return 'Only one temporary root group may be pending'
             if base == 'D_root' and not self.unread and any(
@@ -220,7 +330,8 @@ class SRGapPolicy:
                                     for n in others)
             roots_after = self.remaining_root_anchors - (
                 base != 'D_root' and anchors[0] in self.root_anchors)
-            future_partner = self.unread and (base == 'D_root' or roots_after >= 2)
+            future_partner = self.unread and self.can_move_from_stack(base) and (
+                base == 'D_root' or self.unread > self.unread_root_anchors or roots_after >= 2)
             if not completed_partner and not future_partner:
                 return 'A temporary node needs another completed dependent or usable unread token'
         return None
@@ -235,14 +346,29 @@ class SRGapPolicy:
         return [type(example)(kind, label) for kind in ('LEFT', 'RIGHT') for label in sorted(labels)]
 
     def reason(self, action):
+        reason = self.local_reason(action)
+        if reason is not None:
+            return reason
+        unread_after = self.unread - (action.kind == 'SHIFT')
+        if self.completion_checks and self.transitions is not None and unread_after <= 1:
+            if _sr_completion_exists(self.state.apply(action), self.transitions) is False:
+                return 'Action would leave no inventory-supported completion in the final suffix'
+        return None
+
+    def local_reason(self, action):
         if action is None or not self.state.legal(action):
             return 'Native transition is illegal'
         if self.error:
             return self.error
         if self.remaining_anchors < 1:
             return 'No anchor remains for the sentence root'
+        if self.remaining_root_anchors < 1:
+            return 'No inventory-supported anchor remains for the sentence root'
         if action.kind == 'SHIFT':
-            if self.unread == 1 and self.remaining_root_anchors == 1 and any(
+            if any(n.temporary and not self.can_move_from_stack(n.label[:-1])
+                   for n in self.state.d):
+                return 'Close a temporary group before shifting when its learned LEFT continuation is absent'
+            if self.unread == 1 and self.remaining_root_anchors == 1 and not self.root_anchors and any(
                     n.temporary and n.label != 'D_root:' for n in self.frontier):
                 return 'Close pending non-root temporary nodes before shifting the last root anchor'
             return None
@@ -252,7 +378,7 @@ class SRGapPolicy:
             if action.label.endswith(':'):
                 return 'UNARY cannot introduce a temporary binary node'
             final = not self.state.s and len(self.state.d) == 1 and not self.unread
-            return self.label_reason(action.label, final, self.state.d[-1].index)
+            return self.label_reason(action.label, final, self.state.d[-1].index, len(self.frontier))
         if action.kind in ('LEFT', 'RIGHT'):
             return self.binary_reason(action, self.state)
         if action.kind == 'GAP':

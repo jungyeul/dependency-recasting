@@ -141,6 +141,26 @@ python -m pipeline predict \
   --splits dev test --decoding constrained --device cuda:0
 ```
 
+## Beam-4 comparison
+
+Greedy decoding remains the default. To compare a saved model with beam width four,
+use the same selected checkpoint and a separate output directory:
+
+```sh
+python -m pipeline predict \
+  --checkpoint runs/en_ewt/models/sr-gap/seed_1111/best.pt \
+  --cache runs/en_ewt/sr-gap --resources runs/en_ewt/resources.json \
+  --discontinuous-repo "$DISCONTINUOUS_REPO" \
+  --output runs/en_ewt/predictions/sr-gap/seed_1111_beam4 \
+  --splits dev test --decoding constrained --device cuda:0 --beam-size 4
+```
+
+Beam search sums native-legal action log probabilities, then filters successors
+by the same dependency constraints. It uses no length penalty. Width one retains
+the existing greedy decoder. Prediction reports the search width and the original
+checkpoint-selection condition; switching search does not retrain or reselect the
+model. Greedy and beam outputs remain separate.
+
 ## Verify the implementation
 
 ```sh

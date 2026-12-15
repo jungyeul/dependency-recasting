@@ -115,3 +115,19 @@ original denominator. LAS strips relation subtypes as in CoNLL-18; `LAS_full`
 uses exact DEPREL equality. The valid-only export is for inspection and never
 supplies the score denominator. All caches, weights, references, predictions and
 runtime records remain outside Git.
+
+## Beam search
+
+Pass `--beam-size 4` to `pipeline predict` for a separate beam comparison. The
+training decoder and default prediction remain greedy (`--beam-size 1`). Use the
+same development-selected checkpoint, shared POS and evaluation references for
+both searches, and a distinct output directory.
+
+Scores sum log probabilities normalized over native-legal options, matching the
+native training loss. Dependency constraints filter successors after normalization.
+Completed and active hypotheses compete in the same fixed-width derivation beam;
+no length penalty or structural repair is applied. Equal scores use the stable
+class/partner order. A best completed hypothesis can terminate search because
+future log probabilities are non-positive. Dead or bounded-out prefixes are pruned;
+if no completion survives, that sentence receives the ordinary full-denominator
+failure score. Metadata records beam width and the original greedy model selection.

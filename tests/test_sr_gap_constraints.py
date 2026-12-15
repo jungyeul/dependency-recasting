@@ -199,6 +199,118 @@ class SRGapConstraintTests(unittest.TestCase):
         self.assertEqual(tuple(t.head for t in actual.tokens), HEADS)
         self.assertEqual(tuple(t.deprel for t in actual.tokens), RELATIONS)
 
+    def test_sparse_inventory_does_not_reserve_an_unfinishable_last_word(self):
+        core = self.core
+        transitions = [a for a in self.actions()
+                       if not (a.kind == 'RIGHT' and a.label == SR_ROOT)]
+        state = self.initial(3).apply(core.SHIFT).apply(core.Action('UNARY', 'D_dep'))
+        state = state.apply(core.SHIFT)
+        # The only unread word cannot be the root with this learned inventory.
+        policy = AnchorPolicy('sr-gap', state, transitions)
+        self.assertEqual(policy.remaining_root_anchors, 1)
+        self.assertIsNotNone(policy.reason(core.Action('UNARY', 'D_dep')))
+        self.assertIsNone(policy.reason(core.Action('RIGHT', 'D_root:')))
+        state = state.apply(core.Action('RIGHT', 'D_root:')).apply(core.SHIFT)
+        self.assertFalse(AnchorPolicy('sr-gap', state, transitions).root_anchor_supported(2))
+        state = state.apply(core.Action('UNARY', 'D_dep'))
+        final = core.Action('LEFT', SR_ROOT)
+        self.assertIsNone(AnchorPolicy('sr-gap', state, transitions).reason(final))
+        self.assertTrue(state.apply(final).finished())
+
+    def test_unread_non_root_word_can_close_pending_temporary_groups(self):
+        core = self.core
+        transitions = [a for a in self.actions()
+                       if not (a.kind == 'RIGHT' and a.label == SR_ROOT)]
+        state = self.initial(5).apply(core.SHIFT).apply(core.Action('UNARY', 'D_dep'))
+        state = state.apply(core.SHIFT).apply(core.Action('RIGHT', 'D_dep:'))
+        state = state.apply(core.SHIFT).apply(core.Action('UNARY', 'D_dep'))
+        state = state.apply(core.SHIFT)
+        # Word 4 is already available as root; shifting word 5 supplies a
+        # dependent for the pending temporary rather than stealing the root.
+        policy = AnchorPolicy('sr-gap', state, transitions)
+        self.assertEqual(policy.remaining_root_anchors, 1)
+        self.assertIsNone(policy.reason(core.SHIFT))
+        state = state.apply(core.SHIFT)
+        while not state.finished():
+            options = self.options(state, transitions)
+            self.assertTrue(options, state)
+            state = state.apply(options[0])
+
+    def test_sparse_root_inventory_small_prefixes_and_longer_paths(self):
+        transitions = [a for a in self.actions()
+                       if not (a.kind == 'RIGHT' and a.label == SR_ROOT)]
+
+        def key(node):
+            return node.label, node.index, node.head, tuple(key(c) for c in node.children)
+
+        for n in range(1, 5):
+            pending, seen, recovered = [self.initial(n)], set(), set()
+            while pending:
+                state = pending.pop()
+                identity = (state.position, state.last, tuple(key(x) for x in state.s),
+                            tuple(key(x) for x in state.d))
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                if state.finished():
+                    actual = recover(self.core.restore(state.d[0]), self.reference(n), ['NN'] * n)
+                    recovered.add(tuple(t.head for t in actual.tokens))
+                    continue
+                options = self.options(state, transitions)
+                self.assertTrue(options, (n, state))
+                pending.extend(state.apply(a) for a in options)
+            self.assertEqual(len(recovered), 1 if n == 1 else (n - 1) * n ** (n - 2))
+        rng = random.Random(1111)
+        for n in (5, 10, 30, 60):
+            for _ in range(15):
+                state = self.initial(n)
+                while not state.finished():
+                    options = self.options(state, transitions)
+                    self.assertTrue(options, (n, state))
+                    state = state.apply(rng.choice(options))
+                    self.assertLess(state.steps, 2 * n * n + 6 * n)
+                recover(self.core.restore(state.d[0]), self.reference(n), ['NN'] * n)
+
+    def test_one_sided_temporary_inventory_preserves_a_closing_partner(self):
+        core = self.core
+        transitions = [a for a in self.actions()
+                       if not (a.kind == 'LEFT' and a.label in ('D_dep', 'D_dep:'))]
+        state = self.initial(5).apply(core.SHIFT).apply(core.Action('UNARY', 'D_dep'))
+        state = state.apply(core.SHIFT)
+        # An unread token cannot supply a future dependent if shifting would
+        # bury this temporary below an unsupported LEFT reduction.
+        temporary = core.Action('RIGHT', 'D_dep:')
+        self.assertIsNotNone(AnchorPolicy('sr-gap', state, transitions).reason(temporary))
+        state = state.apply(core.Action('UNARY', 'D_dep')).apply(core.SHIFT)
+        self.assertIsNone(AnchorPolicy('sr-gap', state, transitions).reason(temporary))
+        state = state.apply(temporary)
+        policy = AnchorPolicy('sr-gap', state, transitions)
+        self.assertIsNotNone(policy.reason(core.SHIFT))
+        self.assertIsNone(policy.reason(core.Action('RIGHT', 'D_dep')))
+
+    def test_final_suffix_checks_the_actual_directional_inventory(self):
+        core = self.core
+        transitions = [a for a in self.actions() if a not in (
+            core.Action('LEFT', 'D_dep:'), core.Action('RIGHT', SR_ROOT))]
+        state = self.initial(5).apply(core.SHIFT).apply(core.Action('UNARY', 'D_dep'))
+        state = state.apply(core.SHIFT).apply(core.Action('UNARY', 'D_dep'))
+        state = state.apply(core.SHIFT).apply(core.Action('RIGHT', 'D_dep:'))
+        state = state.apply(core.SHIFT).apply(core.SHIFT)
+        action = core.Action('UNARY', 'D_dep')
+        policy = AnchorPolicy('sr-gap', state, transitions)
+        self.assertIsNone(policy.local_reason(action))
+        self.assertIn('completion', policy.reason(action))
+        self.assertTrue(self.options(state, transitions))
+
+    def test_inconclusive_completion_search_does_not_mask_actions(self):
+        from unittest.mock import patch
+        from pipeline.discontinuous import constraints
+        state = self.initial(3).apply(self.core.SHIFT)
+        constraints._SR_COMPLETIONS.clear()
+        with patch.object(constraints, 'SR_COMPLETION_BUDGET', 0):
+            policy = AnchorPolicy('sr-gap', state, self.actions())
+            self.assertIsNone(policy.reason(self.core.SHIFT))
+
 
 @unittest.skipUnless(BACKEND and importlib.util.find_spec('torch'), 'Requires backend and PyTorch')
 class SRGapNeuralMaskTests(unittest.TestCase):
