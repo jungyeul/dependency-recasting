@@ -1,5 +1,4 @@
 """Shared native SWAP semantics, neural features and dependency constraints."""
-from dataclasses import replace
 from collections import OrderedDict
 
 from .data import relation_value, DirectHeadRules
@@ -93,17 +92,10 @@ class NeuralAPI:
         return getattr(self.native, name)
 
     def build_model(self, method, inventory, hidden_size):
-        if method != 'compound-swap':
+        if method not in SWAP_METHODS:
             return self.native.build_model(method, inventory, hidden_size)
-        # Give each compound count a distinct Stanza transition ID. Both
-        # variants otherwise use the same seven boundary/head features and MLP.
-        proxy = {**inventory, 'actions': [replace(a, label=str(a.count))
-                 if a.kind == 'COMPOUNDSWAP' else a for a in inventory['actions']]}
-        model = self.native.build_model('swap', proxy, hidden_size)
-        model.transitions = inventory['actions']
-        model.transition_map = {a: i for i, a in enumerate(model.transitions)}
-        model.config['actions'] = model.transitions
-        return model
+        from .swap_model import SwapModel
+        return SwapModel(method, inventory, hidden_size)
 
     def fixed_options(self, method, model, state):
         return self.native.fixed_options('swap' if method == 'compound-swap' else method, model, state)

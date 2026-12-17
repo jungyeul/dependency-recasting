@@ -66,7 +66,7 @@ export DISCONTINUOUS_REPO="$PWD/../discontinuous-constituency"
 
 The Stanza patch preserves the recorded encoder environment. The pinned backend
 provides the transition systems and neural scorers; this repository supplies
-dependency projection, anchor constraints, the common SWAP feature adapter, shared
+dependency projection, anchor constraints, the SWAP composition/history scorer, shared
 preprocessing, training and evaluation. Stanza source and resources are installed
 separately.
 

@@ -52,6 +52,10 @@ def main():
         raise ValueError('Checkpoint and cache refer to different parsers or corpora')
     if sha256(args.cache / 'READY.json') != protocol['cache_sha256']:
         raise ValueError('Checkpoint and prepared-cache fingerprints differ')
+    if method in ('swap', 'compound-swap'):
+        from .swap_model import SCORER_VERSION
+        if protocol.get('scorer') != SCORER_VERSION:
+            raise ValueError('SWAP scorer version differs; use the frozen source recorded by that checkpoint')
     inventory = load_cache(args.cache / 'inventory.pkl')
     constrained = args.decoding == 'constrained'
     if constrained:
@@ -69,6 +73,8 @@ def main():
                   checkpoint_selected_with=protocol.get('decoding', 'unconstrained'),
                   checkpoint_search=protocol.get('search', 'greedy'),
                   checkpoint_selection=protocol['checkpoint_selection'], splits={})
+    if method in ('swap', 'compound-swap'):
+        report['scorer'] = protocol['scorer']
     if args.beam_size > 1:
         report['beam_scoring'] = 'sum of native-legal action log probabilities; dependency mask after normalization; no length penalty'
     for split in args.splits:

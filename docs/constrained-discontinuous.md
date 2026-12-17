@@ -14,10 +14,21 @@ returns the next-to-top raw terminal to the buffer. Compound-SWAP returns a
 contiguous eligible block below the top item in one action; it has the same
 effect as that many single swaps. Native original-index guards are retained.
 
-Both variants share the seven token-boundary/head features, Stanza encoder,
-scorer hidden dimensions, optimization, supplied POS and model-selection protocol.
-Compound counts have distinct action IDs. Their training-derived range includes
-one, so larger returns can also be expressed as successive smaller returns.
+Both variants use Stanza's bidirectional subtree composition, recurrent
+constituent-stack representations and action history, as in SR-GAP. Their scorer
+reads the next buffered token, the top and lower stack representations, the two
+top lexical heads and transition history. A unary closure updates both the
+composed projection and history; the scorer can distinguish it from its raw
+lexical anchor. A return removes raw lexical entries below the stack top, and
+re-shifting them retrieves their original indexed contextual word vectors.
+
+The variants share the encoder, scorer dimensions, optimization, supplied POS
+and model-selection protocol. Compound counts have distinct classifier and
+history-embedding IDs. Their training-derived range includes one, so larger
+returns can also be expressed as successive smaller returns. Checkpoints record
+scorer version `stanza-composition-history-v2`. Source and architecture must match
+when resuming or decoding; earlier boundary-feature checkpoints use their own
+frozen runtime.
 
 Each binary reduction combines exactly one available anchor with a completed
 dependent, and the head direction selects that anchor. Temporary groups retain

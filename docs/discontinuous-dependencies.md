@@ -20,8 +20,9 @@ word order and shared predicted POS. Preparation checks direct dependency recove
 and complete static-oracle replay for every sentence, including non-projective
 structures and duplicates. SWAP and SR-GAP use the direct lexical anchor for
 head-outward binarization. Each restored projection is checked against the
-original gold tree. Both SWAP variants share their neural features and hidden dimensions;
-compound return counts have distinct learned action IDs.
+original gold tree. Both SWAP variants share their Stanza composition, recurrent stack, action
+history and scorer dimensions; compound counts have distinct learned action and
+history-embedding IDs.
 
 The generated layout is:
 
@@ -78,8 +79,10 @@ POS inputs and pretrained resources; the syntactic components train independentl
 | Model selection | Highest constrained development LAS, earliest tie |
 | Decoding | Greedy, native legality plus dependency-anchor constraints |
 
-The pinned backend supplies method-specific features, composition and action
-scorers. Decoding initialization receives only the input lexical items. No gold
+The pinned backend supplies native transitions and oracle extraction. SWAP uses
+Stanza composition, recurrent stack representations and action history with
+scorer version `stanza-composition-history-v2`; SR-GAP uses its native Stanza
+composition/history model. ML-GAP and set-based retain their native scorers. Decoding initialization receives only the input lexical items. No gold
 projection links or dependencies reach the decoder. The selected model is tested
 once after ten complete passes.
 

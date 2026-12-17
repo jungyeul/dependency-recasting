@@ -130,6 +130,108 @@ class SwapTests(unittest.TestCase):
                     self.assertEqual(failures, [None])
                     recover(trees[0], example(), ['NN'] * 8)
 
+    def test_projection_closure_changes_neural_scores(self):
+        import torch
+        import neural
+        api = neural_api(neural)
+        for method in ('swap', 'compound-swap'):
+            torch.manual_seed(1111)
+            gold = project(example(), ['NN'] * 8, self.core.Node)
+            _, actions, _ = round_trip(self.core, gold, method == 'compound-swap')
+            rows = [Row(gold, actions, 'projection-state-regression')]
+            inventory = self.backend.training_inventory(method, self.core, rows, diagnostic=True)
+            model = api.build_model(method, inventory, 16)
+            model.eval()
+            state = model.initial([gold])[0]
+            with torch.no_grad():
+                for i, action in enumerate(actions):
+                    following = model.advance([state], [action])[0]
+                    if action.kind == 'UNARY' and action.label != 'ROOT':
+                        # These states had exactly equal logits in the old scorer.
+                        self.assertEqual(state.core.stack[-1].leaves, following.core.stack[-1].leaves)
+                        self.assertEqual(state.core.stack[-1].head, following.core.stack[-1].head)
+                        self.assertIn(action, api.fixed_options(method, model, following.core))
+                        self.assertIn(actions[i + 1], api.fixed_options(method, model, state.core))
+                        self.assertFalse(torch.equal(model([state]), model([following])))
+                        self.assertIsNot(state.history, following.history)
+                        self.assertIs(state.queue, following.queue)
+                        break
+                    state = following
+                else:
+                    self.fail('No unary-closure regression case was exercised')
+            model.train()
+            loss, _, _ = api.teacher_loss(method, model, rows)
+            loss.backward()
+            for name in ('transition_embedding', 'constituent_reduce_lstm'):
+                parameters = getattr(model, name).parameters()
+                self.assertTrue(any(p.grad is not None and float(p.grad.abs().sum()) > 0
+                                    for p in parameters), (method, name))
+
+    def test_neural_stack_matches_core_and_reshift_uses_original_token(self):
+        import torch
+        import neural
+        api = neural_api(neural)
+        reference = Sentence(tuple(Token(i, 'w', h, 'root' if h == 0 else 'dep')
+                                   for i, h in enumerate((4, 5, 5, 5, 0), 1)))
+        for method in ('swap', 'compound-swap'):
+            torch.manual_seed(1111)
+            gold = project(reference, ['NN'] * 5, self.core.Node)
+            _, actions, _ = round_trip(self.core, gold, method == 'compound-swap')
+            inventory = self.backend.training_inventory(method, self.core,
+                [Row(gold, actions, 'return-state-regression')], diagnostic=True)
+            model = api.build_model(method, inventory, 16)
+            model.eval()
+            state = model.initial([gold])[0]
+            returned = False
+            with torch.no_grad():
+                for action in actions:
+                    previous_core = state.core
+                    old_brackets = tuple(n.bracket() for n in previous_core.stack)
+                    state = model.advance([state], [action])[0]
+                    cursor, nodes = state.stack, []
+                    while cursor.parent is not None:
+                        nodes.append(cursor.value.value.value)
+                        cursor = cursor.parent
+                    self.assertEqual(list(reversed(nodes)), list(state.core.stack))
+                    self.assertEqual(old_brackets, tuple(n.bracket() for n in previous_core.stack))
+                    if action.kind in ('SWAP', 'COMPOUNDSWAP'):
+                        returned = True
+                    elif action.kind == 'SHIFT' and returned:
+                        node = state.core.stack[-1]
+                        torch.testing.assert_close(state.stack.value.value.tree_hx,
+                                                   state.queue[node.index + 1].hx.unsqueeze(0))
+            self.assertTrue(returned)
+            self.assertTrue(state.core.finished())
+
+    def test_neural_beam_branches_do_not_mutate_shared_prefix(self):
+        import torch
+        import neural
+        api = neural_api(neural)
+        for method in ('swap', 'compound-swap'):
+            torch.manual_seed(1111)
+            gold = project(example(), ['NN'] * 8, self.core.Node)
+            _, actions, _ = round_trip(self.core, gold, method == 'compound-swap')
+            inventory = self.backend.training_inventory(method, self.core,
+                [Row(gold, actions, 'branch-state-regression')], diagnostic=True)
+            model = api.build_model(method, inventory, 16)
+            model.eval()
+            state = model.initial([gold])[0]
+            with torch.no_grad():
+                for action in actions:
+                    options = [a for a in api.fixed_options(method, model, state.core) if a is not None]
+                    if len(options) >= 2:
+                        original = tuple(n.bracket() for n in state.core.stack)
+                        scores = model([state]).clone()
+                        branches = model.advance([state, state], options[:2])
+                        self.assertEqual(original, tuple(n.bracket() for n in state.core.stack))
+                        torch.testing.assert_close(scores, model([state]), rtol=0, atol=0)
+                        self.assertIsNot(branches[0].history, branches[1].history)
+                        self.assertIs(branches[0].queue, state.queue)
+                        break
+                    state = model.advance([state], [action])[0]
+                else:
+                    self.fail('No branch point was exercised')
+
     def test_compound_counts_have_distinct_neural_targets(self):
         import torch
         import neural

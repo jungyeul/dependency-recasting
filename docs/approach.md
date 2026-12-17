@@ -54,8 +54,9 @@ parsing uses `4n - 2`. These counts describe derivations rather than runtime.
 SWAP returns lexical items to the buffer, where they must be shifted again.
 A compound return changes the return-decision count while preserving those
 subsequent shifts. Its state effect equals repeated single swaps. Both variants
-use the same neural features and scorer hidden dimensions; only the return actions
-and their oracle sequences differ.
+use the same Stanza composition, recurrent stack and transition history; their
+return actions and oracle sequences differ. Labels and executed actions update
+the scored state even when token boundaries and lexical heads are unchanged.
 
 ## Shared neural protocol
 
@@ -71,7 +72,8 @@ The common encoder is Stanza's two-layer word LSTM with width 512 and learned
 base for the nine UDs and BERT large cased for PTB. Each run uses seed 1111 and ten
 full passes. Dependency LAS on development selects the model; test is evaluated
 once after selection. Parser-specific state features and action scorers remain
-those of the pinned backend.
+those of the pinned backend, with a state-aware SWAP scorer using the same
+Stanza composition and history components as SR-GAP.
 
 ## Sources
 

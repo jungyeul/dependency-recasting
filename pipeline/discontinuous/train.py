@@ -82,6 +82,9 @@ def main():
                     cache_sha256=sha256(args.cache / 'READY.json'),
                     source_sha256={f.name: sha256(f) for f in Path(__file__).parent.glob('*.py')},
                     resources=resources, torch=str(torch.__version__))
+    if args.method in ('swap', 'compound-swap'):
+        from .swap_model import SCORER_VERSION
+        protocol['scorer'] = SCORER_VERSION
     run_path = output / 'run.json'
     if run_path.exists():
         previous = json.loads(run_path.read_text())
@@ -178,6 +181,8 @@ def main():
                   test=score(test, parse_conllu(reference_path.read_text()), predictions, failures,
                              output / 'test', list(conllu_blocks(reference_path))),
                   training_exclusions=0, diagnostic=False)
+    if args.method in ('swap', 'compound-swap'):
+        result['scorer'] = protocol['scorer']
     write_json(output / 'result.json', result)
     print(json.dumps(result), flush=True)
 
