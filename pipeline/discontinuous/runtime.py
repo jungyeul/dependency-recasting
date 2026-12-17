@@ -32,6 +32,8 @@ def install_encoder(resources):
 
 
 def build_model(neural, method, inventory, resources, hidden_size=512):
+    from .swap import neural_api
+    neural = neural_api(neural)
     install_encoder(resources)
     model = neural.build_model(method, inventory, hidden_size)
     original = model.initial
@@ -74,6 +76,8 @@ def optimizer(model):
 
 
 def decode(neural, method, model, rows, batch_size=4, constrained=False):
+    from .swap import neural_api
+    neural = neural_api(neural)
     import torch
     if constrained and method not in CONSTRAINED_METHODS:
         raise ValueError('Unknown constrained discontinuous parser: ' + method)

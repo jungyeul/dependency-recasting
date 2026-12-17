@@ -1,9 +1,10 @@
 # Discontinuous dependency trees
 
 This repository recasts dependency graphs as indexed, potentially discontinuous
-lexical projection trees. It trains **constrained SR-GAP, ML-GAP and set-based
-parsers** with Stanza's neural encoder, then recovers labeled dependency arcs and
-reports UAS/LAS. Original token indices preserve crossing dependencies.
+lexical projection trees. It applies **SWAP, SR-GAP, ML-GAP and set-based parsing**
+with dependency-anchor constraints and Stanza's neural encoder, then recovers
+labeled dependency arcs and reports UAS/LAS. SWAP has single and compound variants.
+Original token indices preserve crossing dependencies.
 
 ```mermaid
 flowchart LR
@@ -12,9 +13,13 @@ flowchart LR
     C --> D[Constrained SR-GAP]
     C --> E[Constrained ML-GAP]
     C --> F[Constrained set-based parser]
+    C --> I[Constrained single-SWAP]
+    C --> J[Constrained compound-SWAP]
     D --> G[Strict dependency recovery]
     E --> G
     F --> G
+    I --> G
+    J --> G
     G --> H[UAS and LAS]
 ```
 
@@ -24,17 +29,19 @@ The default condition is seed **1111**, **ten complete training passes**, and
 checkpoint selection by constrained development LAS. Data, model weights,
 predictions and execution records stay outside Git.
 
-## Notebooks and method
+## Parsing methods and notebooks
 
-| Parser | Worked notebook | Representation |
+| Parser | Notebook | Representation |
 | --- | --- | --- |
-| SR-GAP | [Constrained SR-GAP](notebooks/constrained_sr_gap.ipynb) | Headed binary projections, restored before recovery |
+| SWAP (single and compound) | [Constrained SWAP](notebooks/constrained_swap.ipynb) | Headed binary projections; return one lexical item or a block to the buffer |
+| SR-GAP | [Constrained SR-GAP](notebooks/constrained_sr_gap.ipynb) | Headed binary projections; GAP exposes an older combination partner |
 | ML-GAP | [Constrained ML-GAP](notebooks/constrained_ml_gap.ipynb) | Non-binary projections with split-stack access |
 | Set-based | [Constrained set-based parsing](notebooks/constrained_set_based.ipynb) | Non-binary projections with memory/focus access |
 
-All three notebooks use the same short non-projective English example, verify
-its complete derivation and exact dependency recovery, and provide preparation,
-training and prediction commands. Training is disabled by default in notebooks.
+All four notebooks use the same short non-projective English example, verify
+complete derivations and exact dependency recovery, and provide preparation,
+training and prediction commands. The SWAP notebook replays both variants.
+Training is disabled by default in every notebook.
 See [the approach](docs/approach.md), [constraints and guarantees](docs/constrained-discontinuous.md),
 and [the common appendix example](docs/derivations.tex).
 
@@ -58,16 +65,17 @@ export DISCONTINUOUS_REPO="$PWD/../discontinuous-constituency"
 ```
 
 The Stanza patch preserves the recorded encoder environment. The pinned backend
-provides the three transition systems and their neural scorers; this repository
-provides dependency projection, additional constraints, shared preprocessing,
-training and evaluation. Stanza source and resources are installed separately.
+provides the transition systems and neural scorers; this repository supplies
+dependency projection, anchor constraints, the common SWAP feature adapter, shared
+preprocessing, training and evaluation. Stanza source and resources are installed
+separately.
 
 ## Prepare inputs and shared POS
 
 Start from the original CoNLL-U train/dev/test splits and downloaded model
 resources. Preserve sentence order, duplicate sentences and basic-word boundaries.
 Prepare and train **one** Stanza POS tagger per dataset, then freeze it and reuse
-its cached predictions across all three parsers. Matching completed POS caches
+its cached predictions across all parsing methods. Matching completed POS caches
 and shared bundles can be reused directly.
 
 [Shared data preparation](docs/shared-data.md) gives the complete commands for
@@ -89,7 +97,7 @@ parsing actions. The supported comparison datasets are:
 | `wo_wtb` | Wolof WTB | `wo` |
 | `en_penn` | PTB dependency conversion | `en` |
 
-## Convert and prepare all three parsers
+## Convert dependencies and prepare parser caches
 
 With a completed shared bundle:
 
@@ -97,7 +105,7 @@ With a completed shared bundle:
 python -m pipeline prepare \
   --bundle shared/nine-u-dependencies --corpus en_ewt \
   --discontinuous-repo "$DISCONTINUOUS_REPO" \
-  --output runs/en_ewt --methods sr-gap ml-gap set-based
+  --output runs/en_ewt --methods swap compound-swap sr-gap ml-gap set-based
 ```
 
 For PTB, use `--bundle shared/penn-treebanks/ptb --corpus en_penn` and a separate
@@ -109,10 +117,10 @@ source hashes, split sizes, and non-projective/discontinuous counts.
 
 ## Train and evaluate
 
-Expose one CUDA device, then train the three systems:
+Expose one CUDA device, then train the requested systems:
 
 ```sh
-for method in sr-gap ml-gap set-based; do
+for method in swap compound-swap sr-gap ml-gap set-based; do
   python -m pipeline train \
     --method "$method" --cache "runs/en_ewt/$method" \
     --resources runs/en_ewt/resources.json \
@@ -168,24 +176,23 @@ python -m unittest discover -s tests -v
 ```
 
 Set `DISCONTINUOUS_REPO` as above to enable all structural checks. The suite covers
-all 76 single-root trees through four tokens, three oracle round trips, exhaustive
-short constrained prefixes, longer random paths, adverse decoder scores, POS
-isolation and the complete shared-input-to-parser-cache preparation path. Neural
-integration checks require PyTorch and Stanza. The worked notebook cells run on
+all 76 single-root trees through four tokens across the five configurations,
+exhaustive short constrained prefixes, longer random paths, adverse decoder scores, POS
+isolation, compound-return equivalence and distinct action IDs, and the complete
+shared-input-to-parser-cache preparation path. Neural integration checks require PyTorch and Stanza. The worked notebook cells run on
 CPU without downloading datasets or starting training.
 
 ## Repository contents
 
-- `pipeline/discontinuous/`: conversion/inverse, constraints, three-parser preparation, training and decoding.
+- `pipeline/discontinuous/`: conversion/inverse, constraints, preparation for five parsers, training and decoding.
 - `pipeline/inputs.py`, `shared_pos.py`, `import_pos.py`, `shared_data.py`: common CoNLL-U/POS preparation and frozen bundle reuse.
-- `notebooks/`: one complete notebook per parser, in SR-GAP, ML-GAP, set-based order.
+- `notebooks/`: SWAP (both variants), SR-GAP, ML-GAP and set-based worked examples.
 - `docs/`: method, shared data, constraints, commands and the common derivation example.
 - `configs/treebanks.json`: portable language/resource presets for the ten datasets.
 - `tests/`: synthetic integrity, conversion and parser tests.
 - `patches/`, `licenses/`: the recorded Stanza compatibility patch and attribution.
 
-The earlier continuous TD/BU and T5 workflows remain in Git history. The current
-source tree focuses on the three discontinuous dependency parsers. Existing
-`pipeline.discontinuous.*` module commands and prepared shared-bundle layouts
-remain supported. Use the frozen source version recorded by an existing training
-run when resuming it; new source fingerprints require fresh training outputs.
+The repository contains the discontinuous dependency representation and its
+parsing applications. Both the top-level commands and `pipeline.discontinuous.*`
+module commands support the same shared-bundle layouts. Use the frozen source
+version recorded by an existing training run when resuming it; new source fingerprints require fresh training outputs.

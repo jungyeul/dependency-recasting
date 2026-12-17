@@ -2,7 +2,7 @@
 
 Each dataset has one shared upstream condition. Train or import its frozen Stanza
 POS model once, cache predictions for all splits, and reuse those exact inputs for
-SR-GAP, ML-GAP and set-based parsing. All generated files remain outside Git.
+SWAP (single and compound), SR-GAP, ML-GAP and set-based parsing. All generated files remain outside Git.
 
 ## Original splits and resources
 

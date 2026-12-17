@@ -1,4 +1,4 @@
-"""Fresh shared inputs, frozen POS import, and direct three-parser preparation."""
+"""Fresh shared inputs, frozen POS import, and all-method direct preparation."""
 import contextlib
 import io
 import importlib.util
@@ -148,7 +148,7 @@ class SharedInputTests(unittest.TestCase):
         with self.assertRaises(TreeValidationError): parse_conllu(bad)
 
     @unittest.skipUnless(os.environ.get('DISCONTINUOUS_REPO'), 'Requires the pinned backend')
-    def test_full_preparation_for_all_three_parsers(self):
+    def test_full_preparation_for_all_methods(self):
         from pipeline.discontinuous.prepare import prepare as prepare_parsers
         from pipeline.discontinuous.records import load_cache
         with tempfile.TemporaryDirectory() as tmp:
@@ -157,7 +157,8 @@ class SharedInputTests(unittest.TestCase):
             export(root / 'run/input_spec.json', root / 'shared', resources)
             with contextlib.redirect_stdout(io.StringIO()):
                 prepare_parsers(root / 'shared', 'toy', os.environ['DISCONTINUOUS_REPO'], root / 'parsers')
-            for method in ('sr-gap', 'ml-gap', 'set-based'):
+            from pipeline.discontinuous import METHODS
+            for method in METHODS:
                 ready = read_json(root / 'parsers' / method / 'READY.json')
                 self.assertEqual(ready['splits']['train']['sentences'], 3)
                 self.assertEqual(ready['splits']['train']['nonprojective'], 2)

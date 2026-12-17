@@ -26,10 +26,11 @@ and `0 -> 2 (root)` in one-based CoNLL-U. Relation labels are reversibly escaped
 POS occupies a distinct namespace. The notebooks show the common eight-token
 English example with crossing arcs and a gapped projection.
 
-## Three constrained parsers
+## Constrained parsing applications
 
 | Parser | State and combination | Projection construction |
 | --- | --- | --- |
+| SWAP (single/compound) | Stack and buffer; headed reductions; return one lexical item or a block | Head-outward binary groups, with the original indexed projection restored before recovery |
 | SR-GAP | Stack S and deque D; headed LEFT/RIGHT reductions; GAP exposes an older partner | Head-outward binary groups with temporary labels; restore the non-binary tree before recovery |
 | ML-GAP | Stack S and deque D; MERGE and GAP | Separate LABEL/NO_LABEL decisions over non-binary groups |
 | Set-based | Unordered memory and focus; COMBINE selects a partner | Separate LABEL/NO_LABEL decisions over non-binary groups |
@@ -37,24 +38,30 @@ English example with crossing arcs and a gapped projection.
 A completed dependent has already consumed its own lexical anchor. An available
 anchor is a shifted token not yet assigned to a completed projection. SR-GAP
 requires exactly one such anchor in a binary reduction and chooses its head
-accordingly. ML-GAP and set-based parsing permit at most one; combining zero-anchor
+accordingly. The SWAP variants impose the same headed-reduction condition.
+ML-GAP and set-based parsing permit at most one; combining zero-anchor
 groups assembles dependents before the parent anchor becomes accessible.
 
 Projection closure requires exactly one available anchor. Root reservation,
 continuation checks and the final ROOT/root-chain condition preserve dependency
-well-formedness. SR-GAP additionally constrains temporary labels, head direction
-and future closure. [The constraint specification](constrained-discontinuous.md)
+well-formedness. The headed parsers additionally constrain temporary labels,
+head direction and future closure. [The constraint specification](constrained-discontinuous.md)
 gives the invariant, gold-oracle coverage conditions and implementation details.
 
 For n input tokens, SR-GAP uses `2n + u - 1 + g` decisions, where u counts words
 without dependents and g counts GAP actions. ML-GAP uses `4n - 2 + g`; set-based
 parsing uses `4n - 2`. These counts describe derivations rather than runtime.
+SWAP returns lexical items to the buffer, where they must be shifted again.
+A compound return changes the return-decision count while preserving those
+subsequent shifts. Its state effect equals repeated single swaps. Both variants
+use the same neural features and scorer hidden dimensions; only the return actions
+and their oracle sequences differ.
 
 ## Shared neural protocol
 
 A separate Stanza POS tagger is trained once per dataset and frozen. Its word-only
-predictions retag train, dev and test; training retagging is in-sample. All three
-parsers receive identical indexed `(word, predicted POS)` inputs and independently
+predictions retag train, dev and test; training retagging is in-sample. All parsing methods
+receive identical indexed `(word, predicted POS)` inputs and independently
 train their syntax components. Their static gold action sequences supervise the
 native action cross-entropy. At inference, initialization receives only the input
 lexical items, and additional dependency constraints mask native-legal actions.
@@ -68,7 +75,9 @@ those of the pinned backend.
 
 ## Sources
 
-The transition systems follow [SR-GAP](https://aclanthology.org/E17-1118/),
+SWAP uses the strict-eager oracle and indexed return operations of the pinned
+backend, with separate single and compound return actions. The other transition
+systems follow [SR-GAP](https://aclanthology.org/E17-1118/),
 [ML-GAP](https://aclanthology.org/Q19-1005/) and
 [set-based parsing](https://aclanthology.org/N19-1018/). The repository applies
 dependency-anchor constraints and direct dependency projection to these systems.

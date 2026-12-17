@@ -1,4 +1,4 @@
-"""Build all three oracle caches from a shared dependency/POS bundle."""
+"""Build parser oracle caches from a shared dependency/POS bundle."""
 import argparse
 import json
 import os
@@ -26,7 +26,8 @@ def backend(path):
         raise ValueError('Use discontinuous-constituency revision ' + BACKEND_REVISION)
     sys.path.insert(0, str(path / 'baseline'))
     import prepare
-    return prepare
+    from .swap import Backend
+    return Backend(prepare)
 
 
 def prepare(bundle, corpus, discontinuous_repo, output, methods=METHODS):
@@ -65,8 +66,12 @@ def prepare(bundle, corpus, discontinuous_repo, output, methods=METHODS):
                     raise ValueError('Direct conversion round trip changed an arc')
                 # Validate complete oracle replay on every split, without extending
                 # the learned inventory using development/test actions.
-                rebuilt, actions, _ = (core.round_trip(gold, rules=DirectHeadRules())
-                                       if method == 'sr-gap' else core.round_trip(gold))
+                if method in ('swap', 'compound-swap'):
+                    from .swap import round_trip
+                    rebuilt, actions, _ = round_trip(core, gold, compound=method == 'compound-swap')
+                else:
+                    rebuilt, actions, _ = (core.round_trip(gold, rules=DirectHeadRules())
+                                           if method == 'sr-gap' else core.round_trip(gold))
                 actual = recover(rebuilt, sentence, predicted)
                 if [(t.head, t.deprel) for t in actual.tokens] != expected:
                     raise ValueError('Oracle replay changed an arc')

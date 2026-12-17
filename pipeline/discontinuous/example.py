@@ -39,6 +39,8 @@ def derivation(method, parser_backend):
     core = parser_backend.core_for(method)
     reference = sentence()
     gold = project(reference, TAGS, core.Node)
+    if method in ('swap', 'compound-swap'):
+        return swap_derivation(method, core, reference, gold)
     if method == 'sr-gap':
         return sr_gap_derivation(core, reference, gold)
     actions = core.oracle(gold)
@@ -109,6 +111,47 @@ def sr_gap_derivation(core, reference, gold):
         record(step, text)
     assert state.finished()
     rebuilt = core.restore(state.d[0])
+    actual = recover(rebuilt, reference, TAGS)
+    assert tuple(t.head for t in actual.tokens) == HEADS
+    assert tuple(t.deprel for t in actual.tokens) == RELATIONS
+    assert rebuilt.bracket() == gold.bracket()
+    return records, rebuilt
+
+
+def swap_derivation(method, core, reference, gold):
+    """Replay single/block returns on fresh lexical items, then restore projections."""
+    actions = core.oracle(core.prepare(gold, DirectHeadRules()), compound=method == 'compound-swap')
+    words = tuple(core.Node(tag, index=i, word=word, head=i)
+                  for i, (word, tag) in enumerate(zip(WORDS, TAGS)))
+    state = core.State(words, frozenset((gold.label,)))
+    transitions = tuple(dict.fromkeys(actions))
+    records = []
+
+    def items(nodes):
+        return '[' + ' | '.join(label_text(n.label.split('@')) + span_text(n.leaves)
+                               + '^' + str(n.head + 1) for n in nodes) + ']'
+
+    def record(step, action):
+        policy = AnchorPolicy(method, state, transitions)
+        records.append(dict(step=step, action=action, memory=items(state.stack),
+                            focus=items(state.buffer),
+                            unread=' '.join(str(i + 1) for n in state.buffer for i in n.leaves) or '-',
+                            available_anchors=tuple(i + 1 for i in sorted(policy.available))))
+
+    record(0, 'Initial')
+    for step, action in enumerate(actions, 1):
+        reason = AnchorPolicy(method, state, transitions).reason(action)
+        if reason is not None:
+            raise ValueError(f'Gold {method} example action {step} was masked: {reason}')
+        text = action.kind
+        if action.label:
+            text += '(' + label_text(action.label.split('@')) + ')'
+        if action.kind == 'COMPOUNDSWAP':
+            text += '(' + str(action.count) + ')'
+        state = state.apply(action)
+        record(step, text)
+    assert state.finished()
+    rebuilt = core.restore(state.result)
     actual = recover(rebuilt, reference, TAGS)
     assert tuple(t.head for t in actual.tokens) == HEADS
     assert tuple(t.deprel for t in actual.tokens) == RELATIONS

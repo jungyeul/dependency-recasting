@@ -13,6 +13,8 @@ def decode(neural, method, model, rows, batch_size=1, constrained=True, width=4)
     Branches share persistent states, but advance() constructs new states.
     """
     import torch
+    from .swap import neural_api
+    neural = neural_api(neural)
     if width < 1 or batch_size < 1:
         raise ValueError('Beam width and batch size must be positive')
     if constrained and method not in CONSTRAINED_METHODS:

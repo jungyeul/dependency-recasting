@@ -47,6 +47,8 @@ def main():
     import numpy as np
     import torch
     import neural
+    from .swap import neural_api
+    neural = neural_api(neural)
     torch.set_num_threads(args.threads)
     if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
         raise RuntimeError('Expose exactly one CUDA device')

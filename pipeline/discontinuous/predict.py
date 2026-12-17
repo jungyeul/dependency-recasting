@@ -37,6 +37,8 @@ def main():
     import numpy as np
     import torch
     import neural
+    from .swap import neural_api
+    neural = neural_api(neural)
     torch.set_num_threads(args.threads)
     random.seed(1111); np.random.seed(1111); torch.manual_seed(1111)
     if torch.cuda.is_available():

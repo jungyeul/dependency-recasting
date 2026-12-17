@@ -1,7 +1,7 @@
 # Training and evaluation
 
-The direct pipeline consumes a frozen shared dependency/POS bundle. Its three
-methods are `sr-gap`, `ml-gap` and `set-based`, in that presentation order.
+The direct pipeline consumes a frozen shared dependency/POS bundle. Its methods
+are `swap` (single-SWAP), `compound-swap`, `sr-gap`, `ml-gap`, and `set-based`.
 See [the approach](approach.md) for projection and inverse, and
 [shared data preparation](shared-data.md) to create or reuse the upstream inputs.
 
@@ -11,15 +11,17 @@ See [the approach](approach.md) for projection and inverse, and
 python -m pipeline prepare \
   --bundle shared/nine-u-dependencies --corpus en_ewt \
   --discontinuous-repo "$DISCONTINUOUS_REPO" \
-  --output runs/en_ewt --methods sr-gap ml-gap set-based
+  --output runs/en_ewt --methods swap compound-swap sr-gap ml-gap set-based
 ```
 
 For PTB use `--bundle shared/penn-treebanks/ptb --corpus en_penn`. Repeat for the
 other eight UDs. Every sentence retains its basic-word indices, supplied split,
 word order and shared predicted POS. Preparation checks direct dependency recovery
 and complete static-oracle replay for every sentence, including non-projective
-structures and duplicates. SR-GAP uses the direct lexical anchor for head-outward
-binarization. Its restored projection is checked against the original gold tree.
+structures and duplicates. SWAP and SR-GAP use the direct lexical anchor for
+head-outward binarization. Each restored projection is checked against the
+original gold tree. Both SWAP variants share their neural features and hidden dimensions;
+compound return counts have distinct learned action IDs.
 
 The generated layout is:
 
@@ -29,19 +31,23 @@ runs/CORPUS/
   sr-gap/     {train.pkl, dev.pkl, test.pkl, inventory.pkl, READY.json}
   ml-gap/     {train.pkl, dev.pkl, test.pkl, inventory.pkl, READY.json}
   set-based/  {train.pkl, dev.pkl, test.pkl, inventory.pkl, READY.json}
+  swap/       {train.pkl, dev.pkl, test.pkl, inventory.pkl, READY.json}
+  compound-swap/ {train.pkl, dev.pkl, test.pkl, inventory.pkl, READY.json}
 ```
 
 Each `READY.json` records the backend revision, original source and POS hashes,
 split/cache hashes, sentence/token counts and non-projective/discontinuous counts.
 Only training actions enter the learned inventory. SR-GAP adds training-derived
-root-unary closure for singleton inputs. Development/test annotations validate
+root-unary closure for singleton inputs; the SWAP variants similarly include
+training-derived ROOT/D_root closure and allow its two unary actions.
+Development/test annotations validate
 conversion but never expand the learned vocabulary. Training requires successful
 preparation markers and matching fingerprints.
 
 ## Neural training
 
 ```sh
-for method in sr-gap ml-gap set-based; do
+for method in swap compound-swap sr-gap ml-gap set-based; do
   python -m pipeline train \
     --method "$method" --cache "runs/en_ewt/$method" \
     --resources runs/en_ewt/resources.json \

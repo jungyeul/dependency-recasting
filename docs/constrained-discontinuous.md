@@ -1,9 +1,38 @@
 # Constrained discontinuous dependency parsing
 
-SR-GAP, ML-GAP and set-based parsing predict the same indexed dependency
-projections. Every lexical projection has one direct POS/word anchor and completed
+SWAP (single and compound), SR-GAP, ML-GAP and set-based parsing predict the same
+indexed dependency projections. Every lexical projection has one direct POS/word anchor and completed
 dependent projections as its other children. A single artificial ROOT wraps the
 full-sentence lexical root projection. Token indices preserve gapped yields.
+
+## SWAP and compound-SWAP
+
+Use method `swap` for single-SWAP and `compound-swap` for compound-SWAP.
+Both use the pinned backend's strict-eager static oracle and head-outward binary
+conversion with each dependency projection's own lexical anchor. Single-SWAP
+returns the next-to-top raw terminal to the buffer. Compound-SWAP returns a
+contiguous eligible block below the top item in one action; it has the same
+effect as that many single swaps. Native original-index guards are retained.
+
+Both variants share the seven token-boundary/head features, Stanza encoder,
+scorer hidden dimensions, optimization, supplied POS and model-selection protocol.
+Compound counts have distinct action IDs. Their training-derived range includes
+one, so larger returns can also be expressed as successive smaller returns.
+
+Each binary reduction combines exactly one available anchor with a completed
+dependent, and the head direction selects that anchor. Temporary groups retain
+their parent relation and a future dependent. A non-root closure preserves a
+usable root candidate under the learned finishing directions. Ordinary unary
+actions close raw terminals. Only full-sentence D_root may receive the separate
+ROOT wrapper, followed by FINISH. With at most one buffered item remaining,
+bounded structural completion checks reject proven dead ends; an inconclusive
+check retains a locally permitted action. No action classes or dependency arcs
+are invented during prediction. Every completed output is strictly inverted.
+
+For example, prepare using `--methods swap compound-swap`, then run the ordinary
+training command with either method. Use the same selected model with
+`--beam-size 4` for the final search comparison. Data and scheduling records
+remain outside the repository.
 
 ## Common invariant
 
@@ -11,8 +40,10 @@ An available anchor is a shifted lexical item not yet assigned to a completed
 projection. A completed dependent contributes zero available anchors to its
 parent. Frontier yields are disjoint. Structural combination permits at most one
 available anchor; projection closure requires exactly one. Ordinary unary chains
-over completed projections are prohibited. Only final closure introduces the
-ROOT/root chain, and only that lexical projection has the root relation.
+over completed projections are prohibited. Only the final root construction introduces the
+ROOT/root chain, and only that lexical projection has the root relation. The GAP
+and set-based parsers collapse that chain into one action; SWAP uses separate
+D_root and ROOT closures.
 
 The implementation filters native-legal actions using the current state and
 learned inventory. It reads no gold dependencies during decoding. SHIFT preserves
@@ -83,15 +114,15 @@ COMBINE action. Memory order is irrelevant to the structural representation.
 ## Soundness and gold coverage
 
 Native actions preserve disjoint indexed input coverage. Each real projection
-closes around one direct anchor and completed dependents. SR-GAP's headed
-temporary groups preserve this condition when flattened. Final root closure
+closes around one direct anchor and completed dependents. The headed temporary
+groups in SWAP and SR-GAP preserve this condition when flattened. Final root closure
 creates one lexical root projection under one artificial wrapper. Inverting the
 restored hierarchy consequently yields a connected, acyclic, single-root
 dependency tree with unchanged words and POS.
 
 With the full required action vocabulary, every valid projection retains a gold
 oracle derivation. Gold combinations join sibling groups containing at most one
-parent anchor; SR-GAP's head-outward groups contain exactly one. The gold root
+parent anchor; the headed parsers' head-outward groups contain exactly one. The gold root
 anchor stays eligible until final closure. Gold temporary groups retain another
 child, and oracle GAP/NO_LABEL decisions retain their next required combination
 or shift. Restricted training inventories can still lack a needed test action;
@@ -104,11 +135,13 @@ in the relevant derivation. For the common eight-token example the totals are
 
 ## Verification and reproduction
 
-The [SR-GAP](../notebooks/constrained_sr_gap.ipynb),
+The [SWAP](../notebooks/constrained_swap.ipynb),
+[SR-GAP](../notebooks/constrained_sr_gap.ipynb),
 [ML-GAP](../notebooks/constrained_ml_gap.ipynb) and
 [set-based](../notebooks/constrained_set_based.ipynb) notebooks use the same
-illustration. [The appendix example](derivations.tex) includes its full dependency
-graph and all three complete traces. Every displayed action is checked by the
+illustration. The SWAP notebook replays single and compound variants.
+[The appendix example](derivations.tex) includes the dependency graph and the
+SR-GAP, ML-GAP and set-based traces. Every displayed action is checked by the
 production policy, and recovery agrees exactly across systems.
 
 The tests replay all 76 single-root dependency trees through four tokens, explore
@@ -118,7 +151,8 @@ direction, root reservation, missing actions and adverse scores in the productio
 neural decoder. Finite prefix checks support the implementation; they do not
 assert that an arbitrary restricted learned inventory always permits completion.
 
-The masks use identifiers `dependency-anchors-sr-gap-v2` for SR-GAP and
-`dependency-anchors-v1` for ML-GAP/set-based. Re-decoding a saved model records
+The masks use identifiers `dependency-anchors-swap-v1` for SWAP variants,
+`dependency-anchors-sr-gap-v2` for SR-GAP, and `dependency-anchors-v1` for
+ML-GAP/set-based. Re-decoding a saved model records
 its original selection protocol. Training uses fresh source fingerprints and
 constrained development LAS; resume only with matching recorded source/settings.

@@ -9,7 +9,7 @@ from functools import lru_cache
 
 from .data import relation_value
 
-CONSTRAINED_METHODS = ('sr-gap', 'ml-gap', 'set-based')
+CONSTRAINED_METHODS = ('sr-gap', 'ml-gap', 'set-based', 'swap', 'compound-swap')
 CONSTRAINT_VERSION = 'dependency-anchors-v1'
 ROOT_CHAIN = ('ROOT', 'D_root')
 SR_ROOT = '@'.join(ROOT_CHAIN)
@@ -90,6 +90,8 @@ def _sr_completion_exists(state, transitions, budget=None):
 
 
 def constraint_version(method):
+    if method in ('swap', 'compound-swap'):
+        return 'dependency-anchors-swap-v1'
     return 'dependency-anchors-sr-gap-v2' if method == 'sr-gap' else CONSTRAINT_VERSION
 
 
@@ -97,6 +99,9 @@ class AnchorPolicy:
     """Compute the anchor summary once for all candidate actions in a state."""
 
     def __new__(cls, method, state, transitions=None):
+        if method in ('swap', 'compound-swap'):
+            from .swap import SwapPolicy
+            return SwapPolicy(state, transitions)
         if method == 'sr-gap':
             return SRGapPolicy(state, transitions)
         return super().__new__(cls)
@@ -188,6 +193,9 @@ def validate_inventory(method, transitions, roots):
     """Check the learned inventory; constraints never invent a learned action."""
     if method not in CONSTRAINED_METHODS:
         raise ValueError('Unknown constrained discontinuous parser: ' + method)
+    if method in ('swap', 'compound-swap'):
+        from .swap import validate_inventory as validate_swap
+        return validate_swap(transitions, roots)
     if method == 'sr-gap':
         if SR_ROOT not in roots or not any(
                 a.kind in ('UNARY', 'LEFT', 'RIGHT') and a.label == SR_ROOT for a in transitions):
