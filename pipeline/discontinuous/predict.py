@@ -71,7 +71,9 @@ def main():
                   dependency_constraints=constraint_version(method) if constrained else None,
                   checkpoint_sha256=sha256(args.checkpoint), selected_epoch=selected_epoch,
                   checkpoint_selected_with=protocol.get('decoding', 'unconstrained'),
+                  checkpoint_dependency_constraints=protocol.get('dependency_constraints'),
                   checkpoint_search=protocol.get('search', 'greedy'),
+                  decoder_source_sha256={f.name: sha256(f) for f in Path(__file__).parent.glob('*.py')},
                   checkpoint_selection=protocol['checkpoint_selection'], splits={})
     if method in ('swap', 'compound-swap'):
         report['scorer'] = protocol['scorer']
