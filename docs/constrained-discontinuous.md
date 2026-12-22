@@ -32,7 +32,11 @@ frozen runtime.
 
 Each binary reduction combines exactly one available anchor with a completed
 dependent, and the head direction selects that anchor. Temporary groups retain
-their parent relation and a future dependent. A non-root closure preserves a
+their parent relation and a future dependent. Unread non-root anchors can supply
+that dependent after the sentence root has been committed; they do not have to
+remain root candidates. A temporary root cannot be constructed above a pending
+non-root temporary projection, because neither item can then close or be returned
+by SWAP. A non-root closure preserves a
 usable root candidate under the learned finishing directions. Ordinary unary
 actions close raw terminals. Only full-sentence D_root may receive the separate
 ROOT wrapper, followed by FINISH. With at most one buffered item remaining,
@@ -162,8 +166,11 @@ direction, root reservation, missing actions and adverse scores in the productio
 neural decoder. Finite prefix checks support the implementation; they do not
 assert that an arbitrary restricted learned inventory always permits completion.
 
-The masks use identifiers `dependency-anchors-swap-v1` for SWAP variants,
+The masks use identifiers `dependency-anchors-swap-v2` for SWAP variants,
 `dependency-anchors-sr-gap-v2` for SR-GAP, and `dependency-anchors-v1` for
 ML-GAP/set-based. Re-decoding a saved model records
-its original selection protocol. Training uses fresh source fingerprints and
+its original selection protocol, including the constraint version used for
+checkpoint selection, and fingerprints the corrected decoder source. Re-decoding
+a v1-selected checkpoint with v2 constraints does not retrospectively reselect it.
+Training uses fresh source fingerprints and
 constrained development LAS; resume only with matching recorded source/settings.

@@ -93,6 +93,36 @@ class SwapTests(unittest.TestCase):
             self.assertEqual([(t.head, t.deprel) for t in actual.tokens],
                              [(t.head, t.deprel) for t in example().tokens])
 
+    def test_gold_temporary_group_after_root_commitment(self):
+        # The root already has one dependent when a later child needs a
+        # head-outward temporary group. Unread children remain usable even
+        # though the pending root is the sole root candidate.
+        reference = Sentence(tuple(Token(i, 'w', h, 'root' if h == 0 else 'dep')
+                                   for i, h in enumerate((0, 1, 1, 3, 3, 1), 1)))
+        gold = project(reference, ['NN'] * 6, self.core.Node)
+        for method in ('swap', 'compound-swap'):
+            rebuilt, actions, _ = round_trip(self.core, gold, method == 'compound-swap')
+            state = self.initial(6)
+            for action in actions:
+                self.assertIsNone(AnchorPolicy(method, state, self.actions(method)).reason(action),
+                                  (method, state.steps, action))
+                state = state.apply(action)
+            self.assertTrue(state.finished())
+            self.assertEqual(recover(rebuilt, reference).tokens, reference.tokens)
+
+    def test_root_cannot_bury_a_pending_nonroot_projection(self):
+        for method in ('swap', 'compound-swap'):
+            c = self.core
+            state = self.initial(5)
+            for action in (c.SHIFT, c.SHIFT, c.Action('UNARY', 'D_dep'),
+                           c.Action('BINARY-L', 'D_dep:'), c.SHIFT, c.SHIFT,
+                           c.Action('UNARY', 'D_dep')):
+                state = state.apply(action)
+            action = c.Action('BINARY-L', 'D_root:')
+            self.assertTrue(state.legal(action))
+            reason = AnchorPolicy(method, state, self.actions(method)).reason(action)
+            self.assertEqual(reason, 'Close lower temporary projections before committing the root')
+
     def test_compound_equals_repeated_single_swap(self):
         s = self.initial(5)
         for _ in range(4):

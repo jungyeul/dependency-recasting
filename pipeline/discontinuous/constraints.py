@@ -91,7 +91,7 @@ def _sr_completion_exists(state, transitions, budget=None):
 
 def constraint_version(method):
     if method in ('swap', 'compound-swap'):
-        return 'dependency-anchors-swap-v1'
+        return 'dependency-anchors-swap-v2'
     return 'dependency-anchors-sr-gap-v2' if method == 'sr-gap' else CONSTRAINT_VERSION
 
 

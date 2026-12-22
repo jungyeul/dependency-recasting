@@ -291,11 +291,19 @@ class SwapPolicy:
         if action.label.endswith(':'):
             if base == 'D_root' and any(n.label == 'D_root:' for n in other):
                 return 'Only one temporary root group can be pending'
+            if base == 'D_root' and any(n.temporary and n.label != 'D_root:' for n in other):
+                # A committed root cannot become a dependent. An unfinished
+                # projection below it cannot be accessed or returned by SWAP,
+                # which only returns raw terminals, so neither can ever close.
+                return 'Close lower temporary projections before committing the root'
             if base == 'D_root' and not buffer and any(self.anchors[n] is not None for n in other):
                 return 'Close other available anchors before the final temporary root'
             completed = any(not n.preterminal and not n.temporary for n in other)
-            roots_after = len(self.roots) - (base != 'D_root' and anchor in self.roots)
-            future = buffer and self.can_move_from_stack(base) and (base == 'D_root' or roots_after >= 2)
+            # Once the root is committed, unread non-root anchors are still
+            # usable dependents. Counting only root candidates incorrectly
+            # rejected these ordinary head-outward gold combinations.
+            future = buffer and self.can_move_from_stack(base) and (
+                base == 'D_root' or any(self.roots - {anchor, self.anchors[n]} for n in buffer))
             if not completed and not future:
                 return 'A temporary group requires another completed or usable future dependent'
         return None

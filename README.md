@@ -169,6 +169,14 @@ the existing greedy decoder. Prediction reports the search width and the origina
 checkpoint-selection condition; switching search does not retrain or reselect the
 model. Greedy and beam outputs remain separate.
 
+## Appendix analyses
+
+[Appendix analysis commands](docs/appendix-analysis.md) reproduce projectivity
+subsets, independent projection audits, oracle action workloads and paired
+saved-model greedy/beam-4 results. The tools check checkpoint fingerprints and
+full-denominator scores, then write LaTeX tables and aggregate CSVs without
+training or distributing datasets.
+
 ## Verify the implementation
 
 ```sh
