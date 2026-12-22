@@ -70,8 +70,8 @@ def nonprojective_section(beam, corpora):
     by_id = {r['id']:r for r in beam['runs']}
     first = {c:by_id[c+'/swap']['groups'] for c in corpora}
     rows = [[label]+[integer(first[c][group]['tokens']) for c in corpora]
-            for group,label in [('all','All test tokens'),('projective_sentence','Projective-sentence tokens'),
-                                ('nonprojective_sentence','Non-projective-sentence tokens'),('nonprojective_arc','Gold non-projective arcs')]]
+            for group,label in [('all','All test tokens'),('projective_sentence','Tokens in projective sentences'),
+                                ('nonprojective_sentence','Tokens in non-projective sentences'),('nonprojective_arc','Gold non-projective arcs')]]
     text = r'''\section{Accuracy on non-projective structures}
 \label{app:nonprojective-results}
 
@@ -102,6 +102,14 @@ arcs classified as non-projective by the predicted tree.
     text += '\n'+scores_table(beam,corpora,[('nonprojective_arc','Non-projective arcs')],
                   r'Beam-4 attachment accuracy (\%) restricted to gold non-projective arcs, using the denominators in Table~\ref{tab:nonprojective-denominators}. \textsc{avg} is the unweighted mean LAS over the ten datasets.',
                   'tab:nonprojective-arc-scores')
+    means = {m: {g: sum(by_id[c+'/'+m]['groups'][g]['LAS'] for c in corpora)/len(corpora)
+                  for g in ('nonprojective_sentence','nonprojective_arc')} for m in METHODS}
+    sentence_winner = max(METHODS,key=lambda m:means[m]['nonprojective_sentence'])
+    arc_winner = max(METHODS,key=lambda m:means[m]['nonprojective_arc'])
+    text += ('\nThe highest observed unweighted mean LAS on gold non-projective '
+             'sentences is '+NAMES[sentence_winner]+' ('+number(means[sentence_winner]['nonprojective_sentence'])+
+             '), whereas '+NAMES[arc_winner]+' has the highest observed mean on the gold '
+             'non-projective arc subset ('+number(means[arc_winner]['nonprojective_arc'])+').\n')
     text += r'''
 These strata describe different evaluation populations. The
 non-projective-sentence scores include projective arcs occurring
@@ -130,7 +138,7 @@ def audit_section(manifest,beam,greedy=None):
 \label{app:decoder-audit}
 
 The reported decoding comparisons reuse the previously selected
-seed-1111 checkpoints after ten training passes. We perform no
+seed-1111 checkpoints from the completed ten-pass runs. We perform no
 retraining and no retrospective checkpoint selection. SWAP and
 SR-GAP predictions use corrected continuation constraints, while
 the selected weights remain fixed. ML-GAP and set-based parsing
@@ -141,7 +149,7 @@ Checkpoint fingerprints and selected epochs are checked separately
 for every model; greedy and beam-4 predictions must match both.
 
 '''
-    text += table(['Parser','Checkpoint-selection mask','Reported-decoding mask'],rows,
+    text += table(['Parser','Selection mask','Decoding mask'],rows,
                   r'Constraint provenance. Version labels omit the common \texttt{dependency-anchors-} prefix. Models were selected by greedy development LAS under their original selection masks. Corrected decoding preserves those selected weights.',
                   'tab:constraint-provenance',3)
     text += r'''
@@ -151,7 +159,7 @@ unfinished non-root projection. Neither correction changes the
 native teacher-forcing loss. A fixed sample of 1,000 PTB training
 sentences per SWAP variant admitted every gold oracle action under
 the corrected masks. The two audits covered 63,672 single-SWAP and
-63,657 compound-SWAP gold-prefix decisions. Eleven SWAP regression
+63,657 compound-SWAP oracle decisions. Eleven SWAP regression
 tests checked oracle replay, finite small-state exploration, native
 neural state consistency, and the two corrected continuation cases.
 
@@ -243,15 +251,19 @@ def comparison_section(beam,greedy,corpora):
 For every parser--dataset pair, greedy and beam-4 decoding use the
 same selected checkpoint, cached word/POS inputs, final dependency
 constraints, numerical precision, and full test denominator.
-The greedy predictions are regenerated under the final masks;
-pre-correction SWAP or SR-GAP predictions are not used in this
-comparison. The searches follow Appendix~\ref{app:decoding},
+SWAP and SR-GAP greedy predictions are regenerated under the final
+masks; their pre-correction predictions are not used. ML-GAP and
+set-based greedy predictions are retained from their unchanged
+selected-model evaluations after verifying checkpoint identity,
+input alignment, mask and decoder equivalence, independent inversion,
+and exact attachment counts. The searches follow
+Appendix~\ref{app:decoding},
 including normalization over native-legal actions before the
 dependency mask and the absence of a length penalty.
 
 '''
     text+=scores_table(greedy,corpora,[('all','All')],
-                      r'Greedy test UAS and LAS (\%) regenerated with the final constraints. The matching beam-4 scores appear in Table~\ref{tab:direct-results}. \textsc{avg} is the unweighted mean LAS over the ten datasets. Failed sentences retain all original tokens with zero credit.',
+                      r'Greedy test UAS and LAS (\%) under the final constraints. The matching beam-4 scores appear in Table~\ref{tab:direct-results}. \textsc{avg} is the unweighted mean LAS over the ten datasets. Failed sentences retain all original tokens with zero credit.',
                       'tab:corrected-greedy-scores')
     rows=[];means=[]
     for m in METHODS:
@@ -273,14 +285,15 @@ an effect of retraining or selecting a different checkpoint.
 def write_csvs(manifest,beam,work,greedy,out):
     for search,data in [('beam4',beam)]+([('greedy',greedy)] if greedy else []):
         with (out/(search+'-subset-scores.csv')).open('w',newline='') as f:
-            w=csv.writer(f);w.writerow(['dataset','parser','subset','sentences','tokens','correct_heads','correct_labeled_arcs','UAS','LAS'])
+            w=csv.writer(f,lineterminator='\n');w.writerow(['dataset','parser','subset','sentences','tokens','correct_heads','correct_labeled_arcs','UAS','LAS'])
             for r in data['runs']:
                 for name,x in r['groups'].items():w.writerow([r['corpus'],r['method'],name]+[x[k] for k in ['sentences','tokens','correct_heads','correct_labeled_arcs','UAS','LAS']])
     with (out/'model-provenance.csv').open('w',newline='') as f:
-        w=csv.writer(f);w.writerow(['dataset','parser','selected_epoch','checkpoint_sha256','selection_constraints','final_constraints'])
-        for j in manifest['jobs']:w.writerow([j['corpus'],j['method'],j['selected_epoch'],j['expected_checkpoint_sha256'],j['selection_constraints'],j['constraint_version']])
+        w=csv.writer(f,lineterminator='\n');w.writerow(['dataset','parser','selected_epoch','checkpoint_sha256','selection_constraints','final_constraints','greedy_evaluation'])
+        origins={r['id']:('retained_unchanged' if r.get('reused_unchanged_greedy') else 'fresh_saved_model_decode') for r in greedy['runs']} if greedy else {}
+        for j in manifest['jobs']:w.writerow([j['corpus'],j['method'],j['selected_epoch'],j['expected_checkpoint_sha256'],j['selection_constraints'],j['constraint_version'],origins.get(j['id'],'')])
     with (out/'oracle-workload.csv').open('w',newline='') as f:
-        w=csv.writer(f);w.writerow(['dataset','parser','test_sentences','mean_words','mean_leaf_words','mean_actions','mean_lexical_returns','mean_compound_returns','mean_gaps','p95_actions','maximum_actions','training_action_classes'])
+        w=csv.writer(f,lineterminator='\n');w.writerow(['dataset','parser','test_sentences','mean_words','mean_leaf_words','mean_actions','mean_lexical_returns','mean_compound_returns','mean_gaps','p95_actions','maximum_actions','training_action_classes'])
         for r in work['runs']:w.writerow([r['corpus'],r['method'],r['sentences']]+[r['mean'][k] for k in ['words','leaf_words','actions','returns','return_actions','gaps']]+[r['p95_actions'],r['maximum_actions'],r['action_classes']])
 
 

@@ -226,7 +226,8 @@ def analyze_prediction(job, directory, refs):
                 checkpoint_sha256=report['checkpoint_sha256'],
                 final_constraints=report['dependency_constraints'],
                 selection_constraints=report.get('checkpoint_dependency_constraints'),
-                decoder_source_sha256=report.get('decoder_source_sha256'))
+                decoder_source_sha256=report.get('decoder_source_sha256'),
+                reused_unchanged_greedy=bool(report.get('reused_unchanged_greedy', False)))
 
 
 def analyze_saved(manifest, output, search):

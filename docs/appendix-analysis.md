@@ -4,7 +4,11 @@ The appendix analysis uses saved model predictions and gold reference oracles.
 It does not train a model or select another checkpoint. Generate greedy and
 beam-4 predictions with the same selected weights and final constraint version;
 keep their output directories separate. Re-decode older SWAP or SR-GAP outputs
-when their masks differ from the final comparison masks.
+when their masks differ from the final comparison masks. Previously saved
+ML-GAP and set-based greedy evaluations may be retained when their selected
+weights, inputs, masks and decoder semantics are unchanged. The reported
+analysis independently verifies every completed projection and reproduces all
+integer attachment counts; evaluation origin is recorded in the provenance CSV.
 
 ## Evaluation definitions
 
@@ -109,3 +113,6 @@ existing labels and standard packages. Portable CSVs contain aggregate scores,
 workload statistics and checkpoint provenance. Datasets, checkpoints, cached POS
 inputs, machine addresses, scheduling records and GPU assignments belong outside
 Git.
+
+The completed paper additions and tables are saved in
+[results/appendix/appendix-additions.tex](../results/appendix/appendix-additions.tex).
