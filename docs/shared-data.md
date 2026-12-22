@@ -6,8 +6,11 @@ SWAP (single and compound), SR-GAP, ML-GAP and set-based parsing. All generated 
 
 ## Original splits and resources
 
-Obtain the train/dev/test CoNLL-U files and the required pretrained resources
-separately. Preserve their original bytes, sentence order, duplicate sentences,
+The reported nine-treebank condition uses UD 2.14. Obtain its train/dev/test
+CoNLL-U files and the required pretrained resources separately. The reported
+reference and predicted-POS split fingerprints are supplied in
+[the data provenance table](../results/appendix/data-provenance.csv).
+Preserve the original bytes, sentence order, duplicate sentences,
 split membership and integer-ID word boundaries. Multiword-token and empty-node
 rows remain in the stored references but are not additional parser tokens. PTB
 uses the supplied dependency conversion and its train/dev/test splits.

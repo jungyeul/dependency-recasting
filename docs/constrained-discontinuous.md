@@ -39,10 +39,50 @@ non-root temporary projection, because neither item can then close or be returne
 by SWAP. A non-root closure preserves a
 usable root candidate under the learned finishing directions. Ordinary unary
 actions close raw terminals. Only full-sentence D_root may receive the separate
-ROOT wrapper, followed by FINISH. With at most one buffered item remaining,
-bounded structural completion checks reject proven dead ends; an inconclusive
-check retains a locally permitted action. No action classes or dependency arcs
-are invented during prediction. Every completed output is strictly inverted.
+ROOT wrapper, followed by FINISH.
+
+Version `dependency-anchors-swap-v3` admits a candidate only when its successor
+has a complete structural derivation using the fixed learned inventory. This
+check applies at every buffer length. The earlier v2 policy checked only the
+final one-word suffix, stopped after 64 uncached states, and allowed an
+inconclusive result. It could therefore admit a damaging action before the
+suffix check became active, or before the available search budget established
+that the successor was dead.
+
+The v3 search runs to a completion witness or exhaustion, using an explicit DFS
+stack and memoized structural states. The decoder tests candidates in stable
+neural-score order and stops after the top one for greedy search. Beam search
+merges the candidates from all parents before certification and stops after the
+top four viable successors across the whole beam. Unused lower-ranked actions do not require a completion search;
+native probability normalization is unchanged. An early necessary-condition test
+rejects a temporary group whose learned closing partner is inaccessible. A group
+without left-headed closure must already have a completed partner below it,
+separated only by raw items that can be returned with the learned return counts.
+A temporary group cannot itself be returned, and its minimum index cannot
+increase, so this pruning preserves supported completions. A pending temporary
+root also cannot bury a raw anchor whose index guard already forbids returning
+it: that anchor cannot be consumed before root closure, and the completed root
+cannot become its dependent. Raw lexical items retain their original
+indices. Completed non-root dependents retain the leftmost index needed by the
+SWAP guard. Temporary groups retain their root status, exposed head, leftmost
+index, and four inventory bits: left/right closing and left/right continuing
+actions. Relation names with identical bits have the same continuation behavior:
+a reduction cannot combine two exposed temporary groups, and a temporary group
+can only continue or close with its own relation. Words, POS values, gold arcs
+and neural scores do not participate. Native index ordering and anchor-consuming
+reductions make this a finite search. Its worst-case search cost can still be
+exponential; no fixed search budget is used during decoding.
+
+If the initial state has a supported completion, the first action of a completion
+witness is admissible. Every selected successor again has such a witness.
+Consequently a native-legal greedy or beam derivation cannot exhaust its action
+set before finishing, provided the native derivation bound is respected.
+No supported successful derivation is removed: its remaining suffix witnesses
+completion after every step. This conditional completion guarantee is separate
+from inverse-domain validity and from preservation of a particular gold analysis. The check adds no action
+classes, invents no arcs, and performs no structural fixing. All selected model
+weights and neural scores remain unchanged. Every completed output is strictly
+inverted.
 
 For example, prepare using `--methods swap compound-swap`, then run the ordinary
 training command with either method. Use the same selected model with
@@ -163,14 +203,17 @@ The tests replay all 76 single-root dependency trees through four tokens, explor
 every admitted short prefix under a complete synthetic inventory, and check
 longer random gold trees and action paths. They test temporary categories, head
 direction, root reservation, missing actions and adverse scores in the production
-neural decoder. Finite prefix checks support the implementation; they do not
-assert that an arbitrary restricted learned inventory always permits completion.
+neural decoder. The completion-state abstraction is also checked against exhaustive concrete-state
+reachability with full and sparse inventories. Long random action paths test
+continuation with sparse root-closing directions. An arbitrary restricted
+inventory need not support an initial completion; v3 preserves completion once
+such a witness exists.
 
-The masks use identifiers `dependency-anchors-swap-v2` for SWAP variants,
+The masks use identifiers `dependency-anchors-swap-v3` for SWAP variants,
 `dependency-anchors-sr-gap-v2` for SR-GAP, and `dependency-anchors-v1` for
 ML-GAP/set-based. Re-decoding a saved model records
 its original selection protocol, including the constraint version used for
 checkpoint selection, and fingerprints the corrected decoder source. Re-decoding
-a v1-selected checkpoint with v2 constraints does not retrospectively reselect it.
+a v1-selected checkpoint with corrected v2/v3 constraints does not retrospectively reselect it.
 Training uses fresh source fingerprints and
 constrained development LAS; resume only with matching recorded source/settings.

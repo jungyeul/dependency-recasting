@@ -4,7 +4,7 @@ from pathlib import Path
 from dataclasses import replace
 from pipeline.common import write_json
 from .data import recover, constituent_counts
-from .constraints import AnchorPolicy, CONSTRAINED_METHODS
+from .constraints import AnchorPolicy, CONSTRAINED_METHODS, ranked_valid_columns
 
 
 def install_encoder(resources):
@@ -75,7 +75,7 @@ def optimizer(model):
                               dict(params=groups[1], lr=2e-5)], weight_decay=0.)
 
 
-def decode(neural, method, model, rows, batch_size=4, constrained=False):
+def decode(neural, method, model, rows, batch_size=4, constrained=False, ranked_constraints=True):
     from .swap import neural_api
     neural = neural_api(neural)
     import torch
@@ -104,23 +104,38 @@ def decode(neural, method, model, rows, batch_size=4, constrained=False):
                 if not states:
                     break
                 logits, options = neural.scored_options(method, model, states)
-                if constrained:
-                    masks = [AnchorPolicy(method, state.core, model.transitions).mask(choices)
-                             for state, choices in zip(states, options, strict=True)]
-                    retained = [i for i, mask in enumerate(masks) if any(mask)]
-                    for i, mask in enumerate(masks):
-                        if not any(mask):
+                if constrained and ranked_constraints and method in ('swap', 'compound-swap'):
+                    values = logits.float().cpu().tolist()
+                    retained, actions = [], []
+                    for i, (state, choices, scores) in enumerate(zip(states, options, values, strict=True)):
+                        policy = AnchorPolicy(method, state.core, model.transitions)
+                        columns = ranked_valid_columns(policy, choices, scores, 1)
+                        if columns:
+                            retained.append(i); actions.append(choices[columns[0]])
+                        else:
                             reasons[active[i]] = 'no dependency-valid action in the learned inventory'
                     if not retained:
                         break
-                    logits = logits[retained]
-                    logits = logits.masked_fill(~torch.tensor(
-                        [masks[i] for i in retained], device=logits.device, dtype=torch.bool),
-                        float('-inf'))
                     states = [states[i] for i in retained]
-                    options = [options[i] for i in retained]
                     active = [active[i] for i in retained]
-                actions = [choices[i] for choices, i in zip(options, logits.argmax(1).tolist(), strict=True)]
+                else:
+                    if constrained:
+                        masks = [AnchorPolicy(method, state.core, model.transitions).mask(choices)
+                                 for state, choices in zip(states, options, strict=True)]
+                        retained = [i for i, mask in enumerate(masks) if any(mask)]
+                        for i, mask in enumerate(masks):
+                            if not any(mask):
+                                reasons[active[i]] = 'no dependency-valid action in the learned inventory'
+                        if not retained:
+                            break
+                        logits = logits[retained]
+                        logits = logits.masked_fill(~torch.tensor(
+                            [masks[i] for i in retained], device=logits.device, dtype=torch.bool),
+                            float('-inf'))
+                        states = [states[i] for i in retained]
+                        options = [options[i] for i in retained]
+                        active = [active[i] for i in retained]
+                    actions = [choices[i] for choices, i in zip(options, logits.argmax(1).tolist(), strict=True)]
                 advanced = model.advance(states, actions)
                 states, indices = [], []
                 for state, index in zip(advanced, active, strict=True):

@@ -1,0 +1,48 @@
+\begin{table*}[!ht]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}rr*{11}{c}@{}}
+\toprule
+Parser & Metric & \textsc{grc} & \textsc{en} & \textsc{fi} & \textsc{fr} & \textsc{he} & \textsc{ru} & \textsc{ta} & \textsc{ug} & \textsc{wo} & \textsc{ptb} & \textsc{avg} \\
+\midrule
+Single-Swap & UAS & 71.35 & 92.85 & 91.99 & 94.45 & 92.20 & 90.63 & 78.98 & 78.10 & 81.71 & 95.75 &  \\
+ & LAS & 65.03 & 90.70 & 89.79 & 92.55 & 89.24 & 87.13 & 67.92 & 67.08 & \cellcolor{gray!50}75.55 & 94.27 & \cellcolor{gray!50}81.93 \\
+Compound-Swap & UAS & 68.75 & 93.05 & 92.09 & 94.53 & 92.46 & 90.36 & 76.62 & 77.95 & 80.32 & 95.36 &  \\
+ & LAS & 62.13 & 90.87 & 89.84 & 92.39 & 89.63 & 86.44 & 65.61 & \cellcolor{gray!50}67.28 & 74.02 & 93.79 & 81.20 \\
+SR-GAP & UAS & 72.52 & 92.73 & 92.31 & 94.47 & 92.11 & 90.88 & 73.15 & 77.29 & 80.99 & 95.63 &  \\
+ & LAS & \cellcolor{gray!50}66.58 & 90.66 & 90.08 & 92.50 & 89.37 & 87.15 & 63.70 & 66.42 & 74.90 & 94.13 & 81.55 \\
+ML-GAP & UAS & 66.23 & 93.58 & 92.69 & 94.77 & 92.41 & 91.36 & 78.28 & 78.14 & 80.19 & 95.69 &  \\
+ & LAS & 58.74 & 91.42 & \cellcolor{gray!50}90.12 & 92.72 & 89.65 & 87.50 & 67.97 & 66.93 & 73.40 & 94.11 & 81.26 \\
+Set-based & UAS & 64.62 & 93.52 & 92.71 & 94.99 & 92.79 & 91.38 & 75.26 & 77.48 & 79.63 & 95.96 &  \\
+ & LAS & 56.29 & 91.10 & 90.03 & \cellcolor{gray!50}92.90 & \cellcolor{gray!50}89.77 & 87.41 & 64.81 & 65.78 & 72.76 & 94.29 & 80.51 \\
+\midrule
+$\mathrm{B}_{7}$ & LAS & 62.59 & \cellcolor{gray!50}92.68 & 89.11 & 91.82 & 89.59 & 88.40 & \cellcolor{gray!50}68.12 & 66.47 & 72.84 & 94.61 & 81.62 \\
+$\mathrm{H}^{+}$ & LAS & 60.74 & 91.75 & 88.65 & 91.50 & 87.86 & \cellcolor{gray!50}88.71 & 65.13 & 65.56 & 67.23 & \cellcolor{gray!50}94.80 & 80.19 \\
+$\mathrm{O}^{+}_{P}$ & LAS & 63.82 & 92.45 & 88.65 & 92.06 & 89.21 & 88.18 & 66.06 & 66.88 & 71.13 & 93.97 & 81.24 \\
+\midrule
+DM (MST) & LAS & 70.79 & 93.31 & 81.87 & 93.57 & 92.02 & 90.60 & 70.68 & 71.39 & 73.56 & 95.33 & 83.31 \\
+\bottomrule
+\end{tabular}
+\caption{Test UAS and LAS (\%) for direct dependency recovery from
+the five constrained discontinuous parsers with beam-4 decoding,
+alongside published LAS results.
+Our parsers use neither PATH restoration nor structural fixing.
+All test searches complete, and every recovered output is a valid
+single-root dependency tree.
+\textsc{avg} is the unweighted mean LAS over the ten test sets.
+Gray cells mark the highest LAS for each dataset and the highest
+average LAS, excluding the DM (MST) row, which is included only
+as a reference.
+The prior systems are 7-bit encoding
+($\mathrm{B}_{7}$) \citep{gomez-rodriguez-etal-2023-4},
+hexatagging ($\mathrm{H}^{+}$) \citep{amini-etal-2023-hexatagging},
+optimal hierarchical bracketing
+($\mathrm{O}^{+}_{P}$) \citep{ezquerro-etal-2025-hierarchical},
+and the deep biaffine parser (DM) \citep{dozat-manning-2017-deep}.
+The superscript $+$ denotes pseudo-projective variants.
+All prior LAS scores are taken from Table~3
+\citep{ezquerro-etal-2025-hierarchical}.
+Dataset codes follow Table~\ref{tab:data}.}
+\label{tab:direct-results}
+\end{table*}

@@ -4,7 +4,7 @@ import math
 from .constraints import AnchorPolicy, CONSTRAINED_METHODS
 
 
-def decode(neural, method, model, rows, batch_size=1, constrained=True, width=4):
+def decode(neural, method, model, rows, batch_size=1, constrained=True, width=4, ranked_constraints=True):
     """Return the highest-scoring completion, without changing model selection.
 
     Scores sum log probabilities over native-legal options, matching the native
@@ -30,6 +30,7 @@ def decode(neural, method, model, rows, batch_size=1, constrained=True, width=4)
             results, reasons = [None] * len(batch), [None] * len(batch)
             while beams:
                 candidates = {i: [] for i, _ in beams}
+                ranked_swap = constrained and ranked_constraints and method in ('swap', 'compound-swap')
                 live = []
                 for i, hypotheses in beams:
                     for total, state in hypotheses:
@@ -47,22 +48,39 @@ def decode(neural, method, model, rows, batch_size=1, constrained=True, width=4)
                 if live:
                     logits, options = neural.scored_options(method, model, [s for _, _, s in live])
                     scores = logits.float().log_softmax(dim=1).cpu().tolist()
-                    for (i, total, state), choices, log_probs in zip(live, options, scores, strict=True):
-                        allowed = (AnchorPolicy(method, state.core, model.transitions).mask(choices)
-                                   if constrained else [a is not None for a in choices])
-                        # Stable class/partner order resolves equal scores, including
-                        # ties produced by BF16, just as argmax does for greedy.
-                        columns = sorted(range(len(choices)), key=lambda col: -log_probs[col])
-                        accepted = 0
-                        for column in columns:
-                            if not allowed[column] or not math.isfinite(log_probs[column]):
-                                continue
-                            candidates[i].append((total + log_probs[column], state, choices[column]))
-                            accepted += 1
-                            if accepted == width:
-                                break
-                        if not accepted:
-                            reasons[i] = 'no dependency-valid continuation in the beam'
+                    if ranked_swap:
+                        # Merge all parents before certification. A fifth valid
+                        # successor cannot enter this sentence's width-four beam,
+                        # regardless of which parent it comes from. Stable order
+                        # matches the eager completed/parent/class tie order.
+                        pools = {i: [(total, state, action, None)
+                                     for total, state, action in candidates[i]]
+                                 for i, _ in beams}
+                        for (i, total, state), choices, log_probs in zip(live, options, scores, strict=True):
+                            policy = AnchorPolicy(method, state.core, model.transitions)
+                            columns = sorted(range(len(choices)), key=lambda column: -log_probs[column])
+                            for column in columns:
+                                if choices[column] is not None and math.isfinite(log_probs[column]):
+                                    pools[i].append((total + log_probs[column], state, choices[column], policy))
+                        for i, pool in pools.items():
+                            candidates[i] = certified_beam_candidates(pool, width)
+                            if not candidates[i]:
+                                reasons[i] = 'no dependency-valid continuation in the beam'
+                    else:
+                        for (i, total, state), choices, log_probs in zip(live, options, scores, strict=True):
+                            allowed = (AnchorPolicy(method, state.core, model.transitions).mask(choices)
+                                       if constrained else [a is not None for a in choices])
+                            columns = sorted(range(len(choices)), key=lambda col: -log_probs[col])
+                            accepted = 0
+                            for column in columns:
+                                if not allowed[column] or not math.isfinite(log_probs[column]):
+                                    continue
+                                candidates[i].append((total + log_probs[column], state, choices[column]))
+                                accepted += 1
+                                if accepted == width:
+                                    break
+                            if not accepted:
+                                reasons[i] = 'no dependency-valid continuation in the beam'
                 chosen_states, chosen_actions, groups = [], [], []
                 for i, _ in beams:
                     selected = sorted(candidates[i], key=lambda candidate: -candidate[0])[:width]
@@ -96,3 +114,14 @@ def decode(neural, method, model, rows, batch_size=1, constrained=True, width=4)
             predictions.extend(results)
             failures.extend(reasons)
     return predictions, failures
+
+
+def certified_beam_candidates(pool, width):
+    """Keep the best viable successors with the same stable eager tie order."""
+    result = []
+    for total, state, action, policy in sorted(pool, key=lambda item: -item[0]):
+        if policy is None or policy.reason(action) is None:
+            result.append((total, state, action))
+            if len(result) == width:
+                break
+    return result
