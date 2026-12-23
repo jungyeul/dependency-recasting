@@ -1,0 +1,313 @@
+% Paste after \appendix in the existing manuscript. No input files or new macros are required.
+
+\section{Accuracy on non-projective structures}
+\label{app:nonprojective-results}
+
+We define all subsets from the gold dependency tree before examining
+any predictions. Sentence subsets include every token in a gold
+projective or non-projective sentence, respectively. For the arc
+subset, a gold arc $h\rightarrow d$ is non-projective when some
+lexical position strictly between $h$ and $d$ is not a descendant
+of $h$. The artificial root dominates every lexical position.
+This dominance criterion agrees with the projectivity test used
+in the conversion audit; it is not simply a count of crossing
+word-to-word arcs in a drawing.
+
+Every subset includes punctuation and uses the same relation-subtype
+normalization as the main evaluation. A failed sentence contributes
+zero correct attachments to all of its tokens belonging to the
+specified gold subset. Restricting the arc subset measures attachment
+accuracy on gold non-projective arcs, rather than precision over
+arcs classified as non-projective by the predicted tree.
+
+\begin{table*}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}l*{10}{r}@{}}
+\toprule
+Denominator & \textsc{grc} & \textsc{en} & \textsc{fi} & \textsc{fr} & \textsc{he} & \textsc{ru} & \textsc{ta} & \textsc{ug} & \textsc{wo} & \textsc{ptb} \\
+\midrule
+All test tokens & 20{,}959 & 25{,}094 & 21{,}070 & 10{,}015 & 12{,}282 & 11{,}385 & 1{,}989 & 10{,}330 & 10{,}403 & 56{,}684 \\
+Tokens in projective sentences & 5{,}665 & 24{,}275 & 19{,}270 & 9{,}494 & 12{,}238 & 10{,}311 & 1{,}915 & 9{,}016 & 9{,}944 & 56{,}452 \\
+Tokens in non-projective sentences & 15{,}294 & 819 & 1{,}800 & 521 & 44 & 1{,}074 & 74 & 1{,}314 & 459 & 232 \\
+Gold non-projective arcs & 1{,}976 & 37 & 106 & 19 & 2 & 41 & 4 & 111 & 19 & 8 \\
+\bottomrule
+\end{tabular}
+\caption{Fixed test-token denominators shared by all five parsers. Sentence counts and gold non-projective sentence counts appear in Table~\ref{tab:data}. The gold non-projective arc set is fixed independently of predictions.}
+\label{tab:nonprojective-denominators}
+\end{table*}
+
+\begin{table*}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lll*{11}{r}@{}}
+\toprule
+Parser & Gold subset & Metric & \textsc{grc} & \textsc{en} & \textsc{fi} & \textsc{fr} & \textsc{he} & \textsc{ru} & \textsc{ta} & \textsc{ug} & \textsc{wo} & \textsc{ptb} & \textsc{avg} \\
+\midrule
+Single-Swap & Projective & UAS & 80.78 & 92.94 & 92.42 & 94.78 & 92.28 & 91.70 & 79.53 & 79.37 & 81.86 & 95.77 &  \\
+ &  & LAS & 74.33 & 90.78 & 90.22 & 92.90 & 89.32 & 88.38 & 68.30 & 68.31 & 75.73 & 94.29 & 83.26 \\
+ & Non-projective & UAS & 67.86 & 90.23 & 87.39 & 88.48 & 70.45 & 80.35 & 64.86 & 69.41 & 78.43 & 90.95 &  \\
+ &  & LAS & 61.59 & 88.16 & 85.11 & 86.18 & 68.18 & 75.14 & 58.11 & 58.60 & 71.46 & 88.36 & 74.09 \\
+Compound-Swap & Projective & UAS & 78.39 & 93.23 & 92.72 & 94.82 & 92.53 & 91.46 & 77.23 & 79.25 & 80.43 & 95.37 &  \\
+ &  & LAS & 71.81 & 91.05 & 90.48 & 92.73 & 89.69 & 87.65 & 66.01 & 68.58 & 74.20 & 93.81 & 82.60 \\
+ & Non-projective & UAS & 65.18 & 87.67 & 85.33 & 89.25 & 72.73 & 79.89 & 60.81 & 69.03 & 78.00 & 91.38 &  \\
+ &  & LAS & 58.55 & 85.59 & 83.00 & 86.18 & 72.73 & 74.77 & 55.41 & 58.37 & 70.15 & 89.22 & 73.40 \\
+SR-GAP & Projective & UAS & 79.93 & 92.87 & 92.67 & 94.71 & 92.19 & 91.75 & 73.68 & 78.83 & 81.24 & 95.65 &  \\
+ &  & LAS & 74.12 & 90.81 & 90.46 & 92.82 & 89.45 & 88.18 & 64.07 & 67.86 & 75.17 & 94.14 & 82.71 \\
+ & Non-projective & UAS & 69.77 & 88.77 & 88.39 & 90.02 & 70.45 & 82.59 & 59.46 & 66.74 & 75.38 & 92.67 &  \\
+ &  & LAS & 63.78 & 86.20 & 86.00 & 86.76 & 68.18 & 77.28 & 54.05 & 56.54 & 69.06 & 91.81 & 73.97 \\
+ML-GAP & Projective & UAS & 75.66 & 93.73 & 93.02 & 95.03 & 92.46 & 92.72 & 78.64 & 79.78 & 80.37 & 95.70 &  \\
+ &  & LAS & 68.05 & 91.59 & 90.54 & 93.02 & 89.70 & 88.87 & 68.15 & 68.52 & 73.60 & 94.12 & 82.62 \\
+ & Non-projective & UAS & 62.74 & 89.26 & 89.22 & 90.02 & 79.55 & 78.31 & 68.92 & 66.89 & 76.25 & 91.81 &  \\
+ &  & LAS & 55.29 & 86.32 & 85.61 & 87.33 & 77.27 & 74.39 & 63.51 & 56.01 & 69.06 & 90.95 & 74.58 \\
+Set-based & Projective & UAS & 76.73 & 93.70 & 93.10 & 95.28 & 92.81 & 92.12 & 75.56 & 79.23 & 79.93 & 95.99 &  \\
+ &  & LAS & 68.65 & 91.32 & 90.60 & 93.27 & 89.79 & 88.32 & 64.91 & 67.61 & 73.05 & 94.31 & 82.18 \\
+ & Non-projective & UAS & 60.13 & 88.40 & 88.61 & 89.64 & 88.64 & 84.36 & 67.57 & 65.53 & 73.20 & 90.52 &  \\
+ &  & LAS & 51.71 & 84.62 & 83.89 & 86.18 & 84.09 & 78.68 & 62.16 & 53.20 & 66.45 & 88.36 & 73.93 \\
+\bottomrule
+\end{tabular}
+\caption{Beam-4 UAS and LAS (\%) partitioned by gold sentence projectivity. All original tokens in each sentence subset remain in its denominator. \textsc{avg} is the unweighted mean LAS over the ten datasets.}
+\label{tab:projectivity-sentence-scores}
+\end{table*}
+
+\begin{table*}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}ll*{11}{r}@{}}
+\toprule
+Parser & Metric & \textsc{grc} & \textsc{en} & \textsc{fi} & \textsc{fr} & \textsc{he} & \textsc{ru} & \textsc{ta} & \textsc{ug} & \textsc{wo} & \textsc{ptb} & \textsc{avg} \\
+\midrule
+Single-Swap & UAS & 41.50 & 21.62 & 58.49 & 42.11 & 0.00 & 17.07 & 75.00 & 9.01 & 5.26 & 37.50 &  \\
+ & LAS & 35.98 & 21.62 & 56.60 & 42.11 & 0.00 & 14.63 & 75.00 & 7.21 & 0.00 & 37.50 & 29.07 \\
+Compound-Swap & UAS & 38.66 & 24.32 & 58.49 & 42.11 & 0.00 & 12.20 & 50.00 & 15.32 & 5.26 & 25.00 &  \\
+ & LAS & 32.29 & 24.32 & 58.49 & 42.11 & 0.00 & 12.20 & 50.00 & 10.81 & 0.00 & 25.00 & 25.52 \\
+SR-GAP & UAS & 46.66 & 29.73 & 60.38 & 68.42 & 0.00 & 14.63 & 50.00 & 24.32 & 31.58 & 50.00 &  \\
+ & LAS & 40.94 & 29.73 & 58.49 & 68.42 & 0.00 & 14.63 & 50.00 & 19.82 & 21.05 & 50.00 & 35.31 \\
+ML-GAP & UAS & 36.89 & 35.14 & 53.77 & 42.11 & 0.00 & 17.07 & 25.00 & 21.62 & 10.53 & 0.00 &  \\
+ & LAS & 29.81 & 29.73 & 50.94 & 42.11 & 0.00 & 17.07 & 25.00 & 14.41 & 5.26 & 0.00 & 21.43 \\
+Set-based & UAS & 36.74 & 29.73 & 61.32 & 57.89 & 0.00 & 12.20 & 50.00 & 28.83 & 5.26 & 12.50 &  \\
+ & LAS & 28.95 & 21.62 & 52.83 & 52.63 & 0.00 & 12.20 & 50.00 & 20.72 & 0.00 & 12.50 & 25.14 \\
+\bottomrule
+\end{tabular}
+\caption{Beam-4 attachment accuracy (\%) restricted to gold non-projective arcs, using the denominators in Table~\ref{tab:nonprojective-denominators}. \textsc{avg} is the unweighted mean LAS over the ten datasets.}
+\label{tab:nonprojective-arc-scores}
+\end{table*}
+
+The highest observed unweighted mean LAS on gold non-projective sentences is ML-GAP (74.58), whereas SR-GAP has the highest observed mean on the gold non-projective arc subset (35.31).
+
+These strata describe different evaluation populations. The
+non-projective-sentence scores include projective arcs occurring
+within those sentences, whereas the arc-restricted scores isolate
+the gold non-projective attachments. Hebrew has only two gold
+non-projective test sentences and PTB has eight
+(Table~\ref{tab:data}); their subset scores consequently describe
+small samples. The reported macro-averages weight each dataset
+equally rather than pooling their token denominators.
+
+
+\section{Decoder verification and provenance}
+\label{app:decoder-audit}
+
+The reported decoding comparisons reuse the previously selected
+seed-1111 checkpoints from the completed ten-pass runs. We perform no
+retraining and no retrospective checkpoint selection. SWAP and
+SR-GAP predictions use corrected continuation constraints, while
+the selected weights remain fixed. ML-GAP and set-based parsing
+retain their existing constraint versions. Table~\ref{tab:constraint-provenance}
+separates the constraint versions used for checkpoint selection
+from those used for the reported saved-model decoding.
+Checkpoint fingerprints and selected epochs are checked separately
+for every model; greedy and beam-4 predictions must match both.
+
+\begin{table*}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lll*{0}{r}@{}}
+\toprule
+Parser & Selection mask & Decoding mask \\
+\midrule
+Single-Swap & \texttt{swap-v1} & \texttt{swap-v3} \\
+Compound-Swap & \texttt{swap-v1} & \texttt{swap-v3} \\
+SR-GAP & \texttt{sr-gap-v1} & \texttt{sr-gap-v2} \\
+ML-GAP & \texttt{v1} & \texttt{v1} \\
+Set-based & \texttt{v1} & \texttt{v1} \\
+\bottomrule
+\end{tabular}
+\caption{Constraint provenance. Version labels omit the common \texttt{dependency-anchors-} prefix. Models were selected by greedy development LAS under their original selection masks. Corrected decoding preserves those selected weights.}
+\label{tab:constraint-provenance}
+\end{table*}
+
+The SWAP corrections preserve usable unread dependents after root
+commitment and prevent committing a root above an inaccessible
+unfinished non-root projection. Neither correction changes the
+native teacher-forcing loss.
+
+The SWAP v3 mask requires every admitted successor to admit a
+complete derivation under the fixed learned inventory, at every
+buffer length. It admits neither a proven dead end nor an
+inconclusive bounded search. The structural search uses no gold
+arcs or model scores. Appendix~\ref{app:proofs} gives the state
+abstraction, finite-search argument and conditional completion
+guarantee.
+
+A fixed sample of 1,000 PTB training sentences per SWAP variant admitted every gold oracle action under the reported masks. Each complete replay checks inventory membership and every local guard; its remaining suffix certifies completion at each prefix. The audits covered 63,672 single-SWAP and 63,657 compound-SWAP oracle decisions. 22 SWAP regression tests checked gold replay, finite-state exploration, native neural consistency and continuation constraints.
+The added checks compare compressed completion search with exhaustive concrete-state reachability under full and sparse inventories and exercise long prefixes with restricted root-closing directions.
+
+
+We independently parse each saved indexed projection without
+sorting children or applying repairs. The audit checks canonical
+child order, complete token coverage, preservation of words and
+supplied POS, the unique direct lexical anchor, the root convention,
+and single-root dependency validity. Independently recovered heads
+and relation labels must equal the saved prediction records.
+A missing completed tree is classified separately from a completed
+tree outside the inverse domain.
+
+\begin{table*}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}ll*{3}{r}@{}}
+\toprule
+Parser & Search & Valid completed & Incomplete & Invalid completed \\
+\midrule
+Single-Swap & Beam-4 & 10{,}352 & 0 & 0 \\
+Single-Swap & Greedy & 10{,}352 & 0 & 0 \\
+Compound-Swap & Beam-4 & 10{,}352 & 0 & 0 \\
+Compound-Swap & Greedy & 10{,}352 & 0 & 0 \\
+SR-GAP & Beam-4 & 10{,}352 & 0 & 0 \\
+SR-GAP & Greedy & 10{,}352 & 0 & 0 \\
+ML-GAP & Beam-4 & 10{,}352 & 0 & 0 \\
+ML-GAP & Greedy & 10{,}352 & 0 & 0 \\
+Set-based & Beam-4 & 10{,}352 & 0 & 0 \\
+Set-based & Greedy & 10{,}352 & 0 & 0 \\
+\bottomrule
+\end{tabular}
+\caption{Independent test-output audit, summed over the ten datasets. Every original sentence has a record. Incomplete and invalid completed predictions both receive zero attachment credit in the primary evaluation.}
+\label{tab:independent-decoder-audit}
+\end{table*}
+
+Beam-4 decoding has 51{,}760 model--sentence combinations: 51{,}760 valid completed predictions, 0 incomplete decodes, and 0 invalid completed projections.
+Every requested test sentence receives a complete valid analysis without repair.
+
+Greedy decoding has 51{,}760 model--sentence combinations: 51{,}760 valid completed predictions, 0 incomplete decodes, and 0 invalid completed projections.
+Every requested test sentence receives a complete valid analysis without repair.
+
+
+\section{Oracle derivation workload}
+\label{app:oracle-workload}
+
+We extract each system's static reference derivation from the same
+gold test dependencies and supplied predicted POS. Counts include
+unary dependency projections, the artificial-root convention, and
+\textsc{Finish} where the system uses it. These are formal oracle
+workloads over common target trees, independently of the structures
+produced by decoding and of whether every reference action belongs
+to the learned classifier inventory.
+
+\begin{table*}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}l*{10}{r}@{}}
+\toprule
+Parser & \textsc{grc} & \textsc{en} & \textsc{fi} & \textsc{fr} & \textsc{he} & \textsc{ru} & \textsc{ta} & \textsc{ug} & \textsc{wo} & \textsc{ptb} \\
+\midrule
+Single-Swap & 60.26 & 34.37 & 37.79 & 67.64 & 65.89 & 55.89 & 44.23 & 34.04 & 61.84 & 63.65 \\
+Compound-Swap & 55.83 & 33.80 & 37.43 & 66.65 & 65.86 & 53.50 & 44.19 & 32.63 & 60.75 & 63.58 \\
+SR-GAP & 43.15 & 31.02 & 34.53 & 62.97 & 63.76 & 48.44 & 42.11 & 28.91 & 57.10 & 61.47 \\
+ML-GAP & 63.98 & 46.36 & 52.31 & 94.37 & 98.06 & 73.89 & 64.33 & 44.04 & 86.61 & 91.85 \\
+Set-based & 62.19 & 46.33 & 52.20 & 94.30 & 98.06 & 73.77 & 64.30 & 43.91 & 86.54 & 91.85 \\
+\bottomrule
+\end{tabular}
+\caption{Mean static-oracle action count per gold test sentence. Every sentence is retained. The exact action identities in Proposition~\ref{prop:actions} are checked independently for every reference derivation.}
+\label{tab:oracle-action-workload}
+\end{table*}
+\begin{table*}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}l*{10}{r}@{}}
+\toprule
+Quantity & \textsc{grc} & \textsc{en} & \textsc{fi} & \textsc{fr} & \textsc{he} & \textsc{ru} & \textsc{ta} & \textsc{ug} & \textsc{wo} & \textsc{ptb} \\
+\midrule
+Input words $n$ & 16.05 & 12.08 & 13.55 & 24.07 & 25.01 & 18.94 & 16.57 & 11.48 & 22.13 & 23.46 \\
+Words without dependents $u$ & 9.73 & 7.83 & 8.34 & 15.74 & 14.73 & 11.33 & 9.90 & 6.63 & 13.73 & 15.55 \\
+Returned lexical items $r$ & 8.72 & 0.69 & 0.67 & 1.38 & 0.07 & 2.84 & 0.09 & 1.73 & 1.42 & 0.09 \\
+Compound-return actions $b$ & 4.29 & 0.12 & 0.31 & 0.38 & 0.04 & 0.45 & 0.05 & 0.32 & 0.33 & 0.02 \\
+SR-GAP gap actions $g$ & 2.32 & 0.03 & 0.09 & 0.08 & 0.00 & 0.22 & 0.06 & 0.32 & 0.10 & 0.00 \\
+ML-GAP gap actions $g$ & 1.78 & 0.03 & 0.11 & 0.07 & 0.00 & 0.12 & 0.03 & 0.13 & 0.08 & 0.00 \\
+\bottomrule
+\end{tabular}
+\caption{Mean reference-workload components per gold test sentence. The two SWAP oracles return the same total number of lexical items; compound returns group those items into fewer return actions. Set-based parsing has neither returns nor gap actions.}
+\label{tab:oracle-access-workload}
+\end{table*}
+
+For every gold sentence, the two SWAP oracles have the same lexical
+return count. Their action-count difference is exactly $r-b$,
+including the later shifts required by both variants. All five
+observed oracle lengths satisfy Proposition~\ref{prop:actions}.
+These decision counts do not measure wall-clock decoding cost or
+GPU memory. The implementation-specific memory measurements and
+the role of recurrent activation storage are discussed separately
+in Appendix~\ref{sec:training-memory}.
+
+
+\section{Paired greedy and beam-4 results}
+\label{app:search-results}
+
+For every parser--dataset pair, greedy and beam-4 decoding use the
+same selected checkpoint, cached word/POS inputs, final dependency
+constraints, numerical precision, and full test denominator.
+SWAP and SR-GAP greedy predictions are regenerated under the final
+masks; their pre-correction predictions are not used. ML-GAP and
+set-based greedy predictions are retained from their unchanged
+selected-model evaluations after verifying checkpoint identity,
+input alignment, mask and decoder equivalence, independent inversion,
+and exact attachment counts. The searches follow
+Appendix~\ref{app:decoding},
+including normalization over native-legal actions before the
+dependency mask and the absence of a length penalty.
+
+\begin{table*}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}ll*{11}{r}@{}}
+\toprule
+Parser & Metric & \textsc{grc} & \textsc{en} & \textsc{fi} & \textsc{fr} & \textsc{he} & \textsc{ru} & \textsc{ta} & \textsc{ug} & \textsc{wo} & \textsc{ptb} & \textsc{avg} \\
+\midrule
+Single-Swap & UAS & 69.67 & 92.42 & 91.65 & 94.36 & 91.63 & 90.00 & 76.57 & 77.70 & 80.20 & 95.61 &  \\
+ & LAS & 63.31 & 90.28 & 89.36 & 92.45 & 88.67 & 86.59 & 65.51 & 66.68 & 74.02 & 94.13 & 81.10 \\
+Compound-Swap & UAS & 66.74 & 92.82 & 91.39 & 94.00 & 91.75 & 89.83 & 74.01 & 77.04 & 78.76 & 95.18 &  \\
+ & LAS & 60.09 & 90.62 & 89.10 & 91.89 & 88.91 & 85.96 & 63.40 & 66.24 & 72.40 & 93.57 & 80.22 \\
+SR-GAP & UAS & 71.09 & 92.48 & 91.78 & 94.07 & 91.96 & 90.65 & 71.54 & 76.48 & 80.15 & 95.51 &  \\
+ & LAS & 65.24 & 90.41 & 89.55 & 92.14 & 89.16 & 86.89 & 61.99 & 65.58 & 74.07 & 94.03 & 80.91 \\
+ML-GAP & UAS & 61.32 & 92.76 & 91.28 & 94.17 & 92.05 & 90.20 & 66.42 & 72.26 & 77.34 & 94.75 &  \\
+ & LAS & 53.45 & 90.56 & 88.50 & 91.99 & 89.23 & 86.16 & 57.62 & 62.00 & 70.49 & 93.12 & 78.31 \\
+Set-based & UAS & 56.49 & 92.13 & 90.28 & 94.07 & 91.94 & 90.10 & 66.72 & 71.51 & 76.48 & 95.14 &  \\
+ & LAS & 48.22 & 89.60 & 87.45 & 91.82 & 88.88 & 86.13 & 56.41 & 60.29 & 69.61 & 93.40 & 77.18 \\
+\bottomrule
+\end{tabular}
+\caption{Greedy test UAS and LAS (\%) under the final constraints. The matching beam-4 scores appear in Table~\ref{tab:direct-results}. \textsc{avg} is the unweighted mean LAS over the ten datasets. Failed sentences retain all original tokens with zero credit.}
+\label{tab:corrected-greedy-scores}
+\end{table*}
+\begin{table*}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}l*{11}{r}@{}}
+\toprule
+Parser & \textsc{grc} & \textsc{en} & \textsc{fi} & \textsc{fr} & \textsc{he} & \textsc{ru} & \textsc{ta} & \textsc{ug} & \textsc{wo} & \textsc{ptb} & \textsc{avg} \\
+\midrule
+Single-Swap & +1.72 & +0.42 & +0.42 & +0.10 & +0.57 & +0.54 & +2.41 & +0.40 & +1.53 & +0.14 & +0.83 \\
+Compound-Swap & +2.04 & +0.26 & +0.74 & +0.50 & +0.72 & +0.48 & +2.21 & +1.04 & +1.61 & +0.22 & +0.98 \\
+SR-GAP & +1.34 & +0.25 & +0.52 & +0.36 & +0.21 & +0.26 & +1.71 & +0.84 & +0.83 & +0.11 & +0.64 \\
+ML-GAP & +5.29 & +0.86 & +1.62 & +0.73 & +0.42 & +1.34 & +10.36 & +4.93 & +2.91 & +0.99 & +2.94 \\
+Set-based & +8.07 & +1.50 & +2.58 & +1.08 & +0.89 & +1.28 & +8.40 & +5.49 & +3.14 & +0.89 & +3.33 \\
+\bottomrule
+\end{tabular}
+\caption{Paired LAS changes from greedy to beam-4 decoding, in percentage points (beam-4 minus greedy). Checkpoint fingerprints, selected epochs, and final constraint versions match within every pair. \textsc{avg} is the unweighted mean change over the ten datasets.}
+\label{tab:paired-beam-changes}
+\end{table*}
+
+The mean paired LAS changes are Single-Swap (+0.83 points), Compound-Swap (+0.98 points), SR-GAP (+0.64 points), ML-GAP (+2.94 points), Set-based (+3.33 points).
+These are decoding changes at fixed model weights. They include
+both attachment changes in returned analyses and changes in
+whether a complete valid analysis is found. They do not measure
+an effect of retraining or selecting a different checkpoint.

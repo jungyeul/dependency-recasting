@@ -1,0 +1,17 @@
+{
+  "version": "source-sha256:3949329d7c2764fb3322784790641b365451e9fcfece8936b4539a6112fd4054",
+  "files": {
+    "baseline/gap/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "baseline/gap/core.py": "d965af15df45d16bc44af3d1d4871a082175fb1df2fc87bb3b1234efc5dc6f9b",
+    "baseline/gap/model.py": "90a9f0acce8723b0ab23916e51be054dd3e270af6312228eb2cb1f922a86718a",
+    "baseline/mlgap/__init__.py": "e71be1b77299bc5367f48afaaa1cb78307537c16826016206ceaeb099608d7aa",
+    "baseline/mlgap/core.py": "3e5c864b03d47bf9544745a595fc54c3d0708943b41f97c94c1de10b3165c741",
+    "baseline/mlgap/model.py": "fa81db79ea65b453220c362e252144446f89b5cd9686b297cce366849d135957",
+    "baseline/neural.py": "d9dc68f4067fc1c06d87d821ee73faee55266e7d6a72f5f77432f8706acf46b1",
+    "baseline/parsers/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "baseline/parsers/set_based.py": "9f5211dc01d2dd9bbe387d26b97237208ab3a1b753c433c3b520776e16592e8e",
+    "baseline/parsers/swap.py": "1350a81b378749a278ec0576b9ed99757c248a582451c2377ce5366a991ea649",
+    "baseline/prepare.py": "aabc4fb5964b3d7132475da9ff586575bfc308bb0e1ffa6595cc986b9ec93e2d",
+    "baseline/protocol.py": "c3d543bd803577ded9b79f3a06de9b9837921787465fe1fdbf74e8239f71500e"
+  }
+}

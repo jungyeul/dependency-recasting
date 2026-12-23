@@ -1,0 +1,200 @@
+\section{Constrained discontinuous parsing derivations}
+\label{app:constrained-discontinuous-derivations}
+
+The three derivations use the same eight-token English EWT sentence,
+\emph{i have stronger will than you think.}
+(UD 2.14, test sentence \texttt{email-enronsent23\_04-0014}).
+Figure~\ref{fig:constrained-derivation-dependencies} shows its dependency
+arcs, supplied predicted XPOS tags, and one-based token indices.
+Tables~\ref{tab:constrained-sr-gap-derivation},
+\ref{tab:constrained-ml-gap-derivation}, and
+\ref{tab:constrained-set-based-derivation} present the complete
+SR-GAP, ML-GAP, and set-based derivations, respectively.
+Every action was replayed under the dependency-anchor constraints;
+all three derivations recover the same HEAD and DEPREL values and
+preserve the supplied word/POS pairs.
+
+\begin{figure*}[!htbp]
+\centering
+\footnotesize
+\begin{dependency}[edge unit distance=2.2ex]
+\begin{deptext}[column sep=0.85em]
+\textit{i} \& \textit{have} \& \textit{stronger} \& \textit{will} \& \textit{than} \& \textit{you} \& \textit{think} \& \textit{.} \\
+\texttt{PRP} \& \texttt{VBP} \& \texttt{JJR} \& \texttt{NN} \& \texttt{IN} \& \texttt{PRP} \& \texttt{VBP} \& \texttt{.} \\
+1 \& 2 \& 3 \& 4 \& 5 \& 6 \& 7 \& 8 \\
+\end{deptext}
+\deproot[edge below,edge unit distance=1.8ex]{2}{\textsc{root}}
+\depedge[edge height=.48cm]{2}{1}{\textsc{nsubj}}
+\depedge[edge height=.48cm]{4}{3}{\textsc{amod}}
+\depedge[edge height=.85cm]{7}{5}{\textsc{mark}}
+\depedge[edge height=.48cm]{7}{6}{\textsc{nsubj}}
+\depedge[edge height=2.55cm,edge style={black!50,line width=.55pt},label style={text=black!65}]{2}{8}{\textsc{punct}}
+\depedge[edge height=1.20cm,edge style={blue!65!black,line width=.9pt},label style={text=blue!65!black}]{2}{4}{\textsc{obj}}
+\depedge[edge height=1.85cm,edge style={red!70!black,line width=.9pt,dashed},label style={text=red!70!black}]{3}{7}{\textsc{advcl}}
+\end{dependency}
+\caption{Non-projective dependency tree used by all three derivations.
+The solid blue \textsc{obj} arc $2\rightarrow4$ crosses the dashed red
+\textsc{advcl} arc $3\rightarrow7$, with interleaved endpoints
+$2<3<4<7$. The projection anchored by \emph{stronger} at position 3
+has yield $\{3,5,6,7\}$ and excludes \emph{will} at position 4.}
+\label{fig:constrained-derivation-dependencies}
+\end{figure*}
+
+Frontier entries display token yields and, when present, projection
+labels; lexical and binary-head fields are omitted. A plain set denotes
+an unlabeled group, including a newly shifted token. A relation followed
+by a set denotes a completed projection. In SR-GAP, a trailing colon in
+a label instead marks a temporary binary group. The stacks $S$ and $D$
+are listed from bottom to top. Set-based memory is unordered and is
+sorted only for display. The final label \texttt{ROOT/root} denotes the
+collapsed artificial ROOT wrapper and lexical root projection.
+
+SR-GAP constructs the headed binary representation in
+Table~\ref{tab:constrained-sr-gap-derivation}. Its \texttt{LEFT} and
+\texttt{RIGHT} reductions select the head from the corresponding input
+item, while \texttt{UNARY} constructs a leaf projection. At step 14,
+\texttt{GAP} moves position 4 to the front of $D$, exposing position 3
+for reduction with the completed projection at $\{5,6,7\}$.
+The derivation has eight shifts, seven binary reductions, four unary
+reductions, and one gap action, giving $8+7+4+1=20$ actions.
+Debinarization removes the temporary nodes before dependency recovery.
+
+\begin{table*}[!htbp]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}rllll@{}}
+\toprule
+Step & Action & $S$ & $D$ & Unread \\
+\midrule
+0 & \texttt{Initial} & \texttt{[]} & \texttt{[]} & \texttt{1 2 3 4 5 6 7 8} \\
+1 & \texttt{SHIFT} & \texttt{[]} & \texttt{[\{1\}]} & \texttt{2 3 4 5 6 7 8} \\
+2 & \texttt{UNARY(nsubj)} & \texttt{[]} & \texttt{[nsubj\{1\}]} & \texttt{2 3 4 5 6 7 8} \\
+3 & \texttt{SHIFT} & \texttt{[nsubj\{1\}]} & \texttt{[\{2\}]} & \texttt{3 4 5 6 7 8} \\
+4 & \texttt{RIGHT(root:)} & \texttt{[]} & \texttt{[root:\{1,2\}]} & \texttt{3 4 5 6 7 8} \\
+5 & \texttt{SHIFT} & \texttt{[root:\{1,2\}]} & \texttt{[\{3\}]} & \texttt{4 5 6 7 8} \\
+6 & \texttt{SHIFT} & \texttt{[root:\{1,2\} | \{3\}]} & \texttt{[\{4\}]} & \texttt{5 6 7 8} \\
+7 & \texttt{SHIFT} & \texttt{[root:\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5\}]} & \texttt{6 7 8} \\
+8 & \texttt{UNARY(mark)} & \texttt{[root:\{1,2\} | \{3\} | \{4\}]} & \texttt{[mark\{5\}]} & \texttt{6 7 8} \\
+9 & \texttt{SHIFT} & \texttt{[root:\{1,2\} | \{3\} | \{4\} | mark\{5\}]} & \texttt{[\{6\}]} & \texttt{7 8} \\
+10 & \texttt{UNARY(nsubj)} & \texttt{[root:\{1,2\} | \{3\} | \{4\} | mark\{5\}]} & \texttt{[nsubj\{6\}]} & \texttt{7 8} \\
+11 & \texttt{SHIFT} & \texttt{[root:\{1,2\} | \{3\} | \{4\} | mark\{5\} | nsubj\{6\}]} & \texttt{[\{7\}]} & \texttt{8} \\
+12 & \texttt{RIGHT(advcl:)} & \texttt{[root:\{1,2\} | \{3\} | \{4\} | mark\{5\}]} & \texttt{[advcl:\{6,7\}]} & \texttt{8} \\
+13 & \texttt{RIGHT(advcl)} & \texttt{[root:\{1,2\} | \{3\} | \{4\}]} & \texttt{[advcl\{5,6,7\}]} & \texttt{8} \\
+14 & \texttt{GAP} & \texttt{[root:\{1,2\} | \{3\}]} & \texttt{[\{4\} | advcl\{5,6,7\}]} & \texttt{8} \\
+15 & \texttt{LEFT(amod)} & \texttt{[root:\{1,2\} | \{4\}]} & \texttt{[amod\{3,5,6,7\}]} & \texttt{8} \\
+16 & \texttt{LEFT(obj)} & \texttt{[root:\{1,2\}]} & \texttt{[obj\{3,4,5,6,7\}]} & \texttt{8} \\
+17 & \texttt{LEFT(root:)} & \texttt{[]} & \texttt{[root:\{1,2,3,4,5,6,7\}]} & \texttt{8} \\
+18 & \texttt{SHIFT} & \texttt{[root:\{1,2,3,4,5,6,7\}]} & \texttt{[\{8\}]} & \texttt{-} \\
+19 & \texttt{UNARY(punct)} & \texttt{[root:\{1,2,3,4,5,6,7\}]} & \texttt{[punct\{8\}]} & \texttt{-} \\
+20 & \texttt{LEFT(ROOT/root)} & \texttt{[]} & \texttt{[ROOT/root\{1,2,3,4,5,6,7,8\}]} & \texttt{-} \\
+\bottomrule
+\end{tabular}
+\caption{Complete constrained SR-GAP derivation with 20 actions.}
+\label{tab:constrained-sr-gap-derivation}
+\end{table*}
+
+ML-GAP separates each structural combination from its labeling decision
+(Table~\ref{tab:constrained-ml-gap-derivation}). At step 21,
+\texttt{GAP} moves position 4 to the front of $D$, exposing position 3
+for merging with the completed projection at $\{5,6,7\}$.
+The resulting group receives the label \texttt{amod} at step 23.
+The derivation has $4\times8-2+1=31$ actions, including one gap action.
+
+\begin{table*}[!htbp]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}rllll@{}}
+\toprule
+Step & Action & $S$ & $D$ & Unread \\
+\midrule
+0 & \texttt{Initial} & \texttt{[]} & \texttt{[]} & \texttt{1 2 3 4 5 6 7 8} \\
+1 & \texttt{SHIFT} & \texttt{[]} & \texttt{[\{1\}]} & \texttt{2 3 4 5 6 7 8} \\
+2 & \texttt{LABEL(nsubj)} & \texttt{[]} & \texttt{[nsubj\{1\}]} & \texttt{2 3 4 5 6 7 8} \\
+3 & \texttt{SHIFT} & \texttt{[nsubj\{1\}]} & \texttt{[\{2\}]} & \texttt{3 4 5 6 7 8} \\
+4 & \texttt{NO\_LABEL} & \texttt{[nsubj\{1\}]} & \texttt{[\{2\}]} & \texttt{3 4 5 6 7 8} \\
+5 & \texttt{MERGE} & \texttt{[]} & \texttt{[\{1,2\}]} & \texttt{3 4 5 6 7 8} \\
+6 & \texttt{NO\_LABEL} & \texttt{[]} & \texttt{[\{1,2\}]} & \texttt{3 4 5 6 7 8} \\
+7 & \texttt{SHIFT} & \texttt{[\{1,2\}]} & \texttt{[\{3\}]} & \texttt{4 5 6 7 8} \\
+8 & \texttt{NO\_LABEL} & \texttt{[\{1,2\}]} & \texttt{[\{3\}]} & \texttt{4 5 6 7 8} \\
+9 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\}]} & \texttt{[\{4\}]} & \texttt{5 6 7 8} \\
+10 & \texttt{NO\_LABEL} & \texttt{[\{1,2\} | \{3\}]} & \texttt{[\{4\}]} & \texttt{5 6 7 8} \\
+11 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5\}]} & \texttt{6 7 8} \\
+12 & \texttt{LABEL(mark)} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[mark\{5\}]} & \texttt{6 7 8} \\
+13 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\} | \{4\} | mark\{5\}]} & \texttt{[\{6\}]} & \texttt{7 8} \\
+14 & \texttt{LABEL(nsubj)} & \texttt{[\{1,2\} | \{3\} | \{4\} | mark\{5\}]} & \texttt{[nsubj\{6\}]} & \texttt{7 8} \\
+15 & \texttt{MERGE} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5,6\}]} & \texttt{7 8} \\
+16 & \texttt{NO\_LABEL} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5,6\}]} & \texttt{7 8} \\
+17 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\} | \{4\} | \{5,6\}]} & \texttt{[\{7\}]} & \texttt{8} \\
+18 & \texttt{NO\_LABEL} & \texttt{[\{1,2\} | \{3\} | \{4\} | \{5,6\}]} & \texttt{[\{7\}]} & \texttt{8} \\
+19 & \texttt{MERGE} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5,6,7\}]} & \texttt{8} \\
+20 & \texttt{LABEL(advcl)} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[advcl\{5,6,7\}]} & \texttt{8} \\
+21 & \texttt{GAP} & \texttt{[\{1,2\} | \{3\}]} & \texttt{[\{4\} | advcl\{5,6,7\}]} & \texttt{8} \\
+22 & \texttt{MERGE} & \texttt{[\{1,2\} | \{4\}]} & \texttt{[\{3,5,6,7\}]} & \texttt{8} \\
+23 & \texttt{LABEL(amod)} & \texttt{[\{1,2\} | \{4\}]} & \texttt{[amod\{3,5,6,7\}]} & \texttt{8} \\
+24 & \texttt{MERGE} & \texttt{[\{1,2\}]} & \texttt{[\{3,4,5,6,7\}]} & \texttt{8} \\
+25 & \texttt{LABEL(obj)} & \texttt{[\{1,2\}]} & \texttt{[obj\{3,4,5,6,7\}]} & \texttt{8} \\
+26 & \texttt{MERGE} & \texttt{[]} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{8} \\
+27 & \texttt{NO\_LABEL} & \texttt{[]} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{8} \\
+28 & \texttt{SHIFT} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{[\{8\}]} & \texttt{-} \\
+29 & \texttt{LABEL(punct)} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{[punct\{8\}]} & \texttt{-} \\
+30 & \texttt{MERGE} & \texttt{[]} & \texttt{[\{1,2,3,4,5,6,7,8\}]} & \texttt{-} \\
+31 & \texttt{LABEL(ROOT/root)} & \texttt{[]} & \texttt{[ROOT/root\{1,2,3,4,5,6,7,8\}]} & \texttt{-} \\
+\bottomrule
+\end{tabular}
+\caption{Complete constrained ML-GAP derivation with 31 actions.}
+\label{tab:constrained-ml-gap-derivation}
+\end{table*}
+
+The set-based parser separates structural combination from labeling
+as well (Table~\ref{tab:constrained-set-based-derivation}). At step 21,
+\texttt{COMBINE} selects position 3 directly from memory and combines
+it with the completed projection at $\{5,6,7\}$. The resulting group
+receives the label \texttt{amod} at step 22. No gap action is needed,
+so the derivation has $4\times8-2=30$ actions.
+
+\begin{table*}[!htbp]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}rllll@{}}
+\toprule
+Step & Action & Memory & Focus & Unread \\
+\midrule
+0 & \texttt{Initial} & \texttt{[]} & \texttt{[]} & \texttt{1 2 3 4 5 6 7 8} \\
+1 & \texttt{SHIFT} & \texttt{[]} & \texttt{[\{1\}]} & \texttt{2 3 4 5 6 7 8} \\
+2 & \texttt{LABEL(nsubj)} & \texttt{[]} & \texttt{[nsubj\{1\}]} & \texttt{2 3 4 5 6 7 8} \\
+3 & \texttt{SHIFT} & \texttt{[nsubj\{1\}]} & \texttt{[\{2\}]} & \texttt{3 4 5 6 7 8} \\
+4 & \texttt{NO\_LABEL} & \texttt{[nsubj\{1\}]} & \texttt{[\{2\}]} & \texttt{3 4 5 6 7 8} \\
+5 & \texttt{COMBINE(\{1\})} & \texttt{[]} & \texttt{[\{1,2\}]} & \texttt{3 4 5 6 7 8} \\
+6 & \texttt{NO\_LABEL} & \texttt{[]} & \texttt{[\{1,2\}]} & \texttt{3 4 5 6 7 8} \\
+7 & \texttt{SHIFT} & \texttt{[\{1,2\}]} & \texttt{[\{3\}]} & \texttt{4 5 6 7 8} \\
+8 & \texttt{NO\_LABEL} & \texttt{[\{1,2\}]} & \texttt{[\{3\}]} & \texttt{4 5 6 7 8} \\
+9 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\}]} & \texttt{[\{4\}]} & \texttt{5 6 7 8} \\
+10 & \texttt{NO\_LABEL} & \texttt{[\{1,2\} | \{3\}]} & \texttt{[\{4\}]} & \texttt{5 6 7 8} \\
+11 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5\}]} & \texttt{6 7 8} \\
+12 & \texttt{LABEL(mark)} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[mark\{5\}]} & \texttt{6 7 8} \\
+13 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\} | \{4\} | mark\{5\}]} & \texttt{[\{6\}]} & \texttt{7 8} \\
+14 & \texttt{LABEL(nsubj)} & \texttt{[\{1,2\} | \{3\} | \{4\} | mark\{5\}]} & \texttt{[nsubj\{6\}]} & \texttt{7 8} \\
+15 & \texttt{COMBINE(\{5\})} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5,6\}]} & \texttt{7 8} \\
+16 & \texttt{NO\_LABEL} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5,6\}]} & \texttt{7 8} \\
+17 & \texttt{SHIFT} & \texttt{[\{1,2\} | \{3\} | \{4\} | \{5,6\}]} & \texttt{[\{7\}]} & \texttt{8} \\
+18 & \texttt{NO\_LABEL} & \texttt{[\{1,2\} | \{3\} | \{4\} | \{5,6\}]} & \texttt{[\{7\}]} & \texttt{8} \\
+19 & \texttt{COMBINE(\{5,6\})} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[\{5,6,7\}]} & \texttt{8} \\
+20 & \texttt{LABEL(advcl)} & \texttt{[\{1,2\} | \{3\} | \{4\}]} & \texttt{[advcl\{5,6,7\}]} & \texttt{8} \\
+21 & \texttt{COMBINE(\{3\})} & \texttt{[\{1,2\} | \{4\}]} & \texttt{[\{3,5,6,7\}]} & \texttt{8} \\
+22 & \texttt{LABEL(amod)} & \texttt{[\{1,2\} | \{4\}]} & \texttt{[amod\{3,5,6,7\}]} & \texttt{8} \\
+23 & \texttt{COMBINE(\{4\})} & \texttt{[\{1,2\}]} & \texttt{[\{3,4,5,6,7\}]} & \texttt{8} \\
+24 & \texttt{LABEL(obj)} & \texttt{[\{1,2\}]} & \texttt{[obj\{3,4,5,6,7\}]} & \texttt{8} \\
+25 & \texttt{COMBINE(\{1,2\})} & \texttt{[]} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{8} \\
+26 & \texttt{NO\_LABEL} & \texttt{[]} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{8} \\
+27 & \texttt{SHIFT} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{[\{8\}]} & \texttt{-} \\
+28 & \texttt{LABEL(punct)} & \texttt{[\{1,2,3,4,5,6,7\}]} & \texttt{[punct\{8\}]} & \texttt{-} \\
+29 & \texttt{COMBINE(\{1,2,3,4,5,6,7\})} & \texttt{[]} & \texttt{[\{1,2,3,4,5,6,7,8\}]} & \texttt{-} \\
+30 & \texttt{LABEL(ROOT/root)} & \texttt{[]} & \texttt{[ROOT/root\{1,2,3,4,5,6,7,8\}]} & \texttt{-} \\
+\bottomrule
+\end{tabular}
+\caption{Complete constrained set-based derivation with 30 actions.}
+\label{tab:constrained-set-based-derivation}
+\end{table*}
