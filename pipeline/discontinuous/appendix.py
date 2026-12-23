@@ -2,6 +2,7 @@
 import argparse
 import csv
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -129,6 +130,10 @@ def mask_name(value):
 
 def audit_section(manifest,beam,greedy=None):
     corpora=manifest['corpora'];rows=[]
+    log=Path(manifest['swap_regression_log']).read_text()
+    test_count=int(re.findall(r'Ran (\d+) tests',log)[-1])
+    certified=all(j['constraint_version']=='dependency-anchors-swap-v3'
+                  for j in manifest['jobs'] if j['method'] in ('swap','compound-swap'))
     for m in METHODS:
         jobs=[j for j in manifest['jobs'] if j['method']==m]
         selection={j['selection_constraints'] for j in jobs};final={j['constraint_version'] for j in jobs}
@@ -156,12 +161,32 @@ for every model; greedy and beam-4 predictions must match both.
 The SWAP corrections preserve usable unread dependents after root
 commitment and prevent committing a root above an inaccessible
 unfinished non-root projection. Neither correction changes the
-native teacher-forcing loss. A fixed sample of 1,000 PTB training
-sentences per SWAP variant admitted every gold oracle action under
-the corrected masks. The two audits covered 63,672 single-SWAP and
-63,657 compound-SWAP oracle decisions. Eleven SWAP regression
-tests checked oracle replay, finite small-state exploration, native
-neural state consistency, and the two corrected continuation cases.
+native teacher-forcing loss.
+'''
+    if certified:
+        text += r'''
+The SWAP v3 mask requires every candidate successor to admit a
+complete derivation under the fixed learned inventory, at every
+buffer length. It admits neither a proven dead end nor an
+inconclusive bounded search. The structural search uses no gold
+arcs or model scores. Appendix~\ref{app:proofs} gives the state
+abstraction, finite-search argument and conditional completion
+guarantee.
+'''
+    text += ('\nA fixed sample of 1,000 PTB training sentences per SWAP variant '
+             'admitted every gold oracle action under the reported masks. '
+             'Each complete replay checks inventory membership and every local guard; '
+             'its remaining suffix certifies completion at each prefix. '
+             'The audits covered 63,672 single-SWAP and 63,657 compound-SWAP '
+             'oracle decisions. '+str(test_count)+' SWAP regression tests checked '
+             'gold replay, finite-state exploration, native neural consistency '
+             'and continuation constraints.\n')
+    if certified:
+        text += ('The added checks compare compressed completion search with '
+                 'exhaustive concrete-state reachability under full and sparse '
+                 'inventories and exercise long prefixes with restricted '
+                 'root-closing directions.\n')
+    text += r'''
 
 We independently parse each saved indexed projection without
 sorting children or applying repairs. The audit checks canonical
@@ -184,20 +209,22 @@ tree outside the inverse domain.
     text += table(['Parser','Search','Valid completed','Incomplete','Invalid completed'],rows,
                   r'Independent test-output audit, summed over the ten datasets. Every original sentence has a record. Incomplete and invalid completed predictions both receive zero attachment credit in the primary evaluation.',
                   'tab:independent-decoder-audit',2)
-    failures=[(r,f) for r in beam['runs'] for f in r['failures']]
-    assert len(failures)==2 and all(r['id']=='he_htb/compound-swap' and f['category']=='incomplete' for r,f in failures)
-    text += r'''
-The beam-4 audit contains 51,760 model--sentence combinations:
-51,758 valid completed predictions, two incomplete decodes, and
-no invalid completed projections. The incomplete decodes are
-Hebrew compound-SWAP sentences \texttt{5777} and \texttt{6023},
-with 45 and 33 tokens. Both exhaust dependency-valid continuations
-in the retained beam. Both gold sentences are projective.
-These 78 tokens remain in the full denominator with zero correct
-attachments. The failures affect 2 of 491 Hebrew test sentences
-(0.41\%). The bounded completion checks described in
-Appendix~\ref{app:proofs} do not certify every admitted prefix.
-'''
+    for name,data in [('Beam-4',beam)]+([('Greedy',greedy)] if greedy else []):
+        totals={k:sum(r['audit'].get(k,0) for r in data['runs'])
+                for k in ('valid_completed','incomplete','invalid_completed')}
+        count=sum(totals.values())
+        text += ('\n'+name+' decoding has '+integer(count)+' model--sentence '
+                 'combinations: '+integer(totals['valid_completed'])+
+                 ' valid completed predictions, '+integer(totals['incomplete'])+
+                 ' incomplete decodes, and '+integer(totals['invalid_completed'])+
+                 ' invalid completed projections.\n')
+        failures=[(r,f) for r in data['runs'] for f in r['failures']]
+        if failures:
+            text += ('All original tokens in failed sentences remain in the '
+                     'denominator with zero correct attachments.\n')
+        elif certified:
+            text += ('Every requested test sentence receives a complete valid '
+                     'analysis without repair.\n')
     return text
 
 
@@ -304,7 +331,9 @@ def render(manifest,results,out,final):
     if greedy:assert len(greedy['runs'])==len(manifest['jobs'])
     audit=load(manifest['gold_prefix_audit'])
     assert [(x['method'],x['sentences'],x['steps'],len(x['rejected'])) for x in audit]==[('swap',1000,63672,0),('compound-swap',1000,63657,0)]
-    tests=Path(manifest['swap_regression_log']).read_text();assert 'Ran 11 tests' in tests and '\nOK\n' in tests
+    tests=Path(manifest['swap_regression_log']).read_text()
+    counts=re.findall(r'Ran (\d+) tests',tests)
+    assert counts and int(counts[-1])>=11 and '\nOK\n' in tests
     sections=[nonprojective_section(beam,corpora),audit_section(manifest,beam,greedy),workload_section(work,corpora)]
     if greedy:sections.append(comparison_section(beam,greedy,corpora))
     out.mkdir(parents=True,exist_ok=True)

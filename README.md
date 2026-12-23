@@ -167,7 +167,10 @@ Beam search sums native-legal action log probabilities, then filters successors
 by the same dependency constraints. It uses no length penalty. Width one retains
 the existing greedy decoder. Prediction reports the search width and the original
 checkpoint-selection condition; switching search does not retrain or reselect the
-model. Greedy and beam outputs remain separate.
+model. Greedy and beam outputs remain separate. The SWAP v3 masks certify a
+complete structural continuation for every admitted action using the fixed
+learned inventory; this replaces the earlier bounded suffix check. See the
+[completion guarantee and search cost](docs/constrained-discontinuous.md#swap-and-compound-swap).
 
 ## Appendix analyses
 
@@ -175,7 +178,10 @@ model. Greedy and beam outputs remain separate.
 subsets, independent projection audits, oracle action workloads and paired
 saved-model greedy/beam-4 results. The tools check checkpoint fingerprints and
 full-denominator scores, then write LaTeX tables and aggregate CSVs without
-training or distributing datasets.
+training or distributing datasets. The completed comparison independently validates
+51,760 outputs for each search method, with zero incomplete or invalid outputs.
+The [main results table](results/appendix/updated-main-results.tex) and
+[validation summary](results/appendix/completion-validation.json) contain the reported results.
 
 ## Verify the implementation
 

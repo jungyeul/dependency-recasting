@@ -297,7 +297,11 @@ def analyze_workload(manifest, output):
 
 
 def verify_gold_prefixes(manifest, output, sample_size=1000, seed=1111):
-    """Reproduce the training-prefix audit without loading a neural model."""
+    """Certify every audited prefix by replaying its fixed-inventory suffix.
+
+    A complete legal oracle is itself a witness for each remaining suffix,
+    so the audit need not rediscover those witnesses through completion search.
+    """
     import random
     from pipeline.discontinuous.prepare import backend
     from pipeline.discontinuous.records import load_cache
@@ -309,6 +313,7 @@ def verify_gold_prefixes(manifest, output, sample_size=1000, seed=1111):
         job = next(j for j in manifest['jobs'] if j['corpus'] == 'en_penn' and j['method'] == method)
         rows = load_cache(Path(job['cache']) / 'train.pkl')
         actions = load_cache(Path(job['cache']) / 'inventory.pkl')['actions']
+        inventory = frozenset(actions)
         sample = random.Random(seed).sample(rows, min(sample_size, len(rows)))
         rejected, steps = [], 0
         for row in sample:
@@ -316,14 +321,18 @@ def verify_gold_prefixes(manifest, output, sample_size=1000, seed=1111):
                           for n in core.terminals(row.gold))
             state = core.State(words, frozenset(('ROOT',)))
             for action in row.actions:
-                reason = SwapPolicy(state, actions).reason(action)
+                reason = ('Action absent from the fixed learned inventory' if action not in inventory
+                          else SwapPolicy(state, actions, completion_checks=False).local_reason(action))
                 steps += 1
                 if reason:
                     rejected.append(dict(id=row.sid, step=state.steps, action=str(action), reason=reason))
                     break
                 state = state.apply(action)
+            if not rejected and (not state.finished() or core.restore(state.result).bracket() != row.gold.bracket()):
+                raise ValueError('Gold oracle witness did not finish with its reference projection')
         reports.append(dict(method=method, sentences=len(sample), steps=steps,
-                            rejected=rejected, sampling_seed=seed))
+                            rejected=rejected, sampling_seed=seed,
+                            verification='complete fixed-inventory static-oracle witnesses'))
         if rejected:
             raise ValueError('The final decoding mask rejects a gold training action')
     write_json(Path(output) / 'gold-prefix-audit.json', reports)

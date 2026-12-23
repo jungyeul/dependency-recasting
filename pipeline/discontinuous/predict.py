@@ -77,6 +77,8 @@ def main():
                   checkpoint_selection=protocol['checkpoint_selection'], splits={})
     if method in ('swap', 'compound-swap'):
         report['scorer'] = protocol['scorer']
+        report['constraint_evaluation'] = ('ranked exact certification; inaccessible closing-partner pruning'
+                                           if constrained else None)
     if args.beam_size > 1:
         report['beam_scoring'] = 'sum of native-legal action log probabilities; dependency mask after normalization; no length penalty'
     for split in args.splits:

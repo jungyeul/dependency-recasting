@@ -50,7 +50,7 @@ relative to the current directory or absolute paths in your own workspace.
   "expected_checkpoint_sha256": "COPY_FROM_THE_BEAM4_RESULT_REPORT",
   "selected_epoch": 1,
   "selection_constraints": "dependency-anchors-swap-v1",
-  "constraint_version": "dependency-anchors-swap-v2"
+  "constraint_version": "dependency-anchors-swap-v3"
 }
 ```
 
@@ -59,12 +59,18 @@ the example epoch is not an experimental setting. Read the checkpoint-selection
 mask from the training protocol and the final mask from the prediction report.
 The paper's fixed SWAP and SR-GAP checkpoints were selected under earlier masks
 and subsequently re-decoded with corrected masks, without retraining or
-retrospective selection. Record that distinction explicitly.
+retrospective selection. Record that distinction explicitly. SWAP v3 certifies
+completion at every admitted action; the former bounded v2 checks could retain
+inconclusive prefixes. Re-decode both search widths when changing this policy.
 
 For LaTeX rendering, the manifest additionally names `gold_prefix_audit` and
 `swap_regression_log`, generated below. A fresh experiment selected under the
 final mask has a different selection protocol from the paper's fixed-checkpoint
 comparison; do not relabel one as the other.
+
+The training-prefix audit checks fixed-inventory membership, all local constraints,
+and the final reference tree along each complete static-oracle replay. Every
+remaining suffix supplies a completion witness for its prefix.
 
 ## Run the analyses
 

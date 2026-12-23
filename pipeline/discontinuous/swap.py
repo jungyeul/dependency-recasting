@@ -1,5 +1,6 @@
 """Shared native SWAP semantics, neural features and dependency constraints."""
 from collections import OrderedDict
+from functools import lru_cache
 
 from .data import relation_value, DirectHeadRules
 
@@ -7,55 +8,107 @@ SWAP_METHODS = ('swap', 'compound-swap')
 _COMPLETIONS = OrderedDict()
 
 
+@lru_cache(maxsize=64)
+def _binary_labels(transitions):
+    return {kind: frozenset(a.label for a in transitions if a.kind == kind)
+            for kind in ('BINARY-L', 'BINARY-R')}
+
+
 def completion_key(state, transitions):
+    """Keep every frontier distinction that can affect a future legal action.
+
+    Completed non-root projections differ only in their leftmost position for
+    SWAP access. A temporary projection must preserve its relation, but another
+    relation with exactly the same learned closing/continuing directions has
+    identical future behavior. Two exposed temporary projections cannot merge,
+    so their relation names never need to be compared with each other.
+    """
+    labels = _binary_labels(transitions)
+
     def item(n):
         if n.preterminal:
             return ('raw', n.index)
         if n.temporary:
-            return (n.label, n.head, min(n.leaves))
+            base = n.label[:-1]
+            profile = tuple(label in labels[kind]
+                            for kind in ('BINARY-L', 'BINARY-R')
+                            for label in (base, n.label))
+            return ('temporary', base == 'D_root', profile, n.head, min(n.leaves))
         return (n.label if n.label in ('ROOT', 'D_root') else 'completed', min(n.leaves))
     return (transitions, len(state.words), state.roots,
             tuple(item(n) for n in state.stack), tuple(item(n) for n in state.buffer),
             bool(state.result))
 
 
-def completion_exists(state, transitions, budget=None, visiting=None):
+def _remember_completion(key, value):
+    _COMPLETIONS[key] = value
+    _COMPLETIONS.move_to_end(key)
+    if len(_COMPLETIONS) > 20000:
+        _COMPLETIONS.popitem(last=False)
+
+
+def completion_exists(state, transitions, budget=None):
+    """Decide structural completion with the fixed learned action inventory.
+
+    Decoding uses the unbounded, finite search; it never treats an unfinished
+    search as evidence of viability. ``budget`` is an optional mutable node
+    counter for diagnostics only, where None can mean inconclusive. The explicit
+    DFS stack avoids Python's recursion limit on long sentences. Only certified
+    results enter the cache. Neither words, POS values, model scores nor gold
+    arcs enter the completion test.
+    """
     if state.finished():
         return True
     key = completion_key(state, transitions)
     if key in _COMPLETIONS:
         _COMPLETIONS.move_to_end(key)
         return _COMPLETIONS[key]
-    budget = [64] if budget is None else budget
-    visiting = set() if visiting is None else visiting
-    if not budget[0] or key in visiting:
-        return None
-    budget[0] -= 1
-    visiting.add(key)
-    policy = SwapPolicy(state, transitions, completion_checks=False)
-    candidates = [a for a in transitions if policy.local_reason(a) is None]
-    candidates.sort(key=lambda a: (a.kind != 'FINISH', a.label not in ('ROOT', 'D_root'),
-                                  a.kind == 'SHIFT', a.label.endswith(':')))
-    possible, seen = False, set()
-    for action in candidates:
-        following = state.apply(action)
-        signature = completion_key(following, transitions)
-        if signature in seen:
-            continue
-        seen.add(signature)
-        result = completion_exists(following, transitions, budget, visiting)
-        if result is None:
-            visiting.remove(key)
-            return None
-        if result:
-            possible = True
-            break
-    visiting.remove(key)
-    _COMPLETIONS[key] = possible
-    if len(_COMPLETIONS) > 20000:
-        _COMPLETIONS.popitem(last=False)
-    return possible
+    frames, active = [], set()
 
+    def push(current, signature):
+        if budget is not None:
+            if budget[0] <= 0:
+                return False
+            budget[0] -= 1
+        policy = SwapPolicy(current, transitions, completion_checks=False)
+        actions = [a for a in transitions if policy.local_reason(a) is None]
+        # Prefer direct closures over temporary groups and lexical returns.
+        # The order affects witness-finding cost, never model action scores.
+        actions.sort(key=lambda a: (a.kind != 'FINISH',
+                                   a.label not in ('ROOT', 'D_root'),
+                                   a.kind in ('SWAP', 'COMPOUNDSWAP'),
+                                   a.kind == 'SHIFT', a.label.endswith(':')))
+        frames.append((current, signature, iter(actions), set()))
+        active.add(signature)
+        return True
+
+    if not push(state, key):
+        return None
+    while frames:
+        current, signature, actions, seen = frames[-1]
+        for action in actions:
+            following = current.apply(action)
+            successor = completion_key(following, transitions)
+            if successor in seen:
+                continue
+            seen.add(successor)
+            known = True if following.finished() else _COMPLETIONS.get(successor)
+            if known is True:
+                for _, ancestor, _, _ in frames:
+                    _remember_completion(ancestor, True)
+                return True
+            if known is False:
+                continue
+            if successor in active:
+                raise RuntimeError('SWAP completion abstraction unexpectedly cycled')
+            if not push(following, successor):
+                return None
+            break
+        else:
+            _remember_completion(signature, False)
+            active.remove(signature)
+            frames.pop()
+    return False
 
 class Backend:
     def __init__(self, native):
@@ -145,7 +198,7 @@ def validate_inventory(transitions, roots):
 
 class SwapPolicy:
     """One direct anchor per restored projection; native SWAP order preserved."""
-    def __init__(self, state, transitions=None, completion_checks=True):
+    def __init__(self, state, transitions=None, completion_checks=True, closure_checks=True):
         self.state = state
         self.completion_checks = completion_checks
         self.completion_results = {}
@@ -190,6 +243,56 @@ class SwapPolicy:
         candidates = committed or [n for n in self.frontier if n.preterminal]
         self.roots = frozenset(self.anchors[n] for n in candidates if self.usable_root(n))
 
+        self.closure_error = None
+        if closure_checks and self.binary is not None and not self.error:
+            for i, node in enumerate(state.stack):
+                if not node.temporary:
+                    continue
+                base = node.label[:-1]
+                if base == 'D_root' and any(
+                        left.preterminal and left.index >= min(node.leaves)
+                        for left in state.stack[:i]):
+                    # Root cannot become a dependent after closing. A buried
+                    # raw item must therefore be returned before closure, but
+                    # its original-index guard can never improve as the root
+                    # acquires children and its minimum index decreases.
+                    self.closure_error = 'A temporary root buries an unreturnable raw anchor'
+                    break
+                if base in self.binary['BINARY-L']:
+                    continue
+                if (base not in self.binary['BINARY-R'] or
+                        not self.left_closing_partner(i, node)):
+                    self.closure_error = 'A temporary group has no accessible learned closing partner'
+                    break
+
+    def left_closing_partner(self, index, node):
+        """A non-returnable group cannot acquire a new item on its left.
+
+        If left-headed closure is absent, a completed left partner must already
+        exist below the group. Only eligible raw terminals can be returned from
+        between them. The group's left edge can only decrease during further
+        composition, so an ineligible intervening terminal never becomes usable.
+        """
+        skipped, boundary = 0, min(node.leaves)
+        for left in reversed(self.state.stack[:index]):
+            if left.preterminal:
+                if left.index >= boundary:
+                    return False
+                skipped += 1
+                continue
+            if left.temporary:
+                return False
+            counts = {1 if a.kind == 'SWAP' else a.count
+                      for a in self.transitions if a.kind in ('SWAP', 'COMPOUNDSWAP')}
+            if skipped == 0 or 1 in counts:
+                return True
+            reachable = {0}
+            for size in range(1, skipped + 1):
+                if any(size - k in reachable for k in counts if k > 0):
+                    reachable.add(size)
+            return skipped in reachable
+        return False
+
     def usable_root(self, node):
         if self.binary is None or 'D_root' in self.binary['BINARY-R']:
             return True
@@ -226,12 +329,11 @@ class SwapPolicy:
             next_policy = SwapPolicy(following, self.transitions, completion_checks=False)
             if next_policy.available and not next_policy.roots:
                 return 'Action would strand the root without an inventory-supported finishing direction'
-            if len(following.buffer) <= 1:
-                key = completion_key(following, self.transitions)
-                if key not in self.completion_results:
-                    self.completion_results[key] = completion_exists(following, self.transitions)
-                if self.completion_results[key] is False:
-                    return 'Action would leave no inventory-supported dependency completion'
+            key = completion_key(following, self.transitions)
+            if key not in self.completion_results:
+                self.completion_results[key] = completion_exists(following, self.transitions)
+            if self.completion_results[key] is not True:
+                return 'Action would leave no inventory-supported dependency completion'
         return None
 
     def local_reason(self, action):
@@ -239,6 +341,8 @@ class SwapPolicy:
             return 'Native transition is illegal'
         if self.error:
             return self.error
+        if self.closure_error:
+            return self.closure_error
         s, buffer = self.state.stack, self.state.buffer
         if action.kind == 'FINISH':
             return None if s[0].label == 'ROOT' else 'FINISH requires the ROOT wrapper'

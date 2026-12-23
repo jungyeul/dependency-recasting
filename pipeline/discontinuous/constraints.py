@@ -6,6 +6,7 @@ No dependency arcs or gold structure are inspected by this policy.
 """
 from collections import OrderedDict
 from functools import lru_cache
+import math
 
 from .data import relation_value
 
@@ -89,9 +90,30 @@ def _sr_completion_exists(state, transitions, budget=None):
     return possible
 
 
+def ranked_valid_columns(policy, actions, scores, limit):
+    """Return the best certified columns without checking unused lower ranks.
+
+    This is used only for the exact SWAP predicate. Bounded predicates may be
+    affected by which memoized searches were performed, so other systems retain
+    their original fixed-order mask evaluation. Scores for native options are
+    finite; stable column order resolves equal neural scores.
+    """
+    columns = sorted(range(len(actions)), key=lambda column: -scores[column])
+    result = []
+    for column in columns:
+        if actions[column] is None or not math.isfinite(scores[column]):
+            continue
+        if policy.reason(actions[column]) is not None:
+            continue
+        result.append(column)
+        if len(result) == limit:
+            break
+    return result
+
+
 def constraint_version(method):
     if method in ('swap', 'compound-swap'):
-        return 'dependency-anchors-swap-v2'
+        return 'dependency-anchors-swap-v3'
     return 'dependency-anchors-sr-gap-v2' if method == 'sr-gap' else CONSTRAINT_VERSION
 
 
